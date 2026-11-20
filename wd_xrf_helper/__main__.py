@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from .core import Workflow, WorkflowError, load_batch
+from .probe import inspect
 from .simulation import simulate_point
 
 
@@ -38,16 +39,6 @@ def instance_lock():
         yield
 
 
-def inspect(pid, backend):
-    if os.name != "nt":
-        raise WorkflowError("控件探测需要 Windows")
-    from pywinauto.application import Application
-    app = Application(backend=backend).connect(process=pid)
-    for window in app.windows():
-        print(f"PID={pid}  {window.window_text()!r}")
-        app.window(handle=window.handle).print_control_identifiers(depth=5)
-
-
 def main():
     parser = argparse.ArgumentParser(description="Bruker Point Mode 辅助工具")
     parser.add_argument("--database", type=Path, default=default_data() / "workflow.sqlite3")
@@ -57,11 +48,19 @@ def main():
     probe = commands.add_parser("inspect", help="只读探测指定 Bruker 进程")
     probe.add_argument("--pid", required=True, type=int)
     probe.add_argument("--backend", choices=["uia", "win32"], required=True)
+    probe.add_argument("--depth", type=int, default=3, help="子控件层数，默认为 3")
+    probe.add_argument("--max-controls", type=int, default=120, help="最大输出项数（含窗口），默认为 120")
+    probe.add_argument("--timeout", type=int, default=15, help="总体探测超时秒数，默认为 15")
+    probe.add_argument("--window-title", help="只探测标题包含此文字的窗口，不区分大小写")
     args = parser.parse_args()
+    if args.command == "inspect" and (
+        args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
+    ):
+        probe.error("PID、输出项数和超时必须为正数，深度必须为 0–20")
     try:
         if args.command == "inspect":
-            inspect(args.pid, args.backend)
-            return 0
+            return inspect(args.pid, args.backend, args.depth, args.max_controls,
+                           args.timeout, args.window_title)
         database = args.database.resolve()
         database.parent.mkdir(parents=True, exist_ok=True)
         with instance_lock():

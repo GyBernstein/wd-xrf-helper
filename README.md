@@ -22,6 +22,15 @@ python -m wd_xrf_helper inspect --pid 1234 --backend win32
 python -m wd_xrf_helper inspect --pid 1234 --backend uia
 ```
 
+探测默认最多扫描 3 层子控件、输出 120 项（含顶层窗口），15 秒内结束。输出相同控件的句柄或 UIA Runtime ID 时去重。先只列顶层窗口，再按实际标题查看所需窗口。把下面的 `1234` 和 `窗口标题` 替换成实机值。
+
+```powershell
+python -m wd_xrf_helper inspect --pid 1234 --backend win32 --depth 0
+python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-title "窗口标题" --depth 4 --max-controls 100 > probe-win32.txt
+```
+
+若某个后端卡在系统读取，达到超时会结束只读子进程并返回退出码 124，已输出的内容保留。也可用 Ctrl+C 取消。
+
 ## 使用流程
 
 1. 先用示例导入模拟批次。使用“模拟当前点”逐点检查名称、阶段和产物，或用命令行模拟完成整个批次。
