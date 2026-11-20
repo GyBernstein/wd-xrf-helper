@@ -1,0 +1,15 @@
+{
+  "sample_id": "DEMO",
+  "measurement_method": "OFFLINE-SIMULATION",
+  "cycle_count": 3,
+  "points_csv": "points.csv",
+  "project_extension": ".simulation",
+  "output_mode": "project_and_export",
+  "output_root": "output",
+  "stage": {
+    "xmin": "0", "xmax": "25",
+    "ymin": "0", "ymax": "25",
+    "z": "1.000", "precision": 3,
+    "xy_tolerance": "0.010", "z_tolerance": "0.005"
+  }
+}
