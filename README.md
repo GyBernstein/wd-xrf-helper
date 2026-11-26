@@ -33,22 +33,96 @@ python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-title "窗�
 
 ## 现场采集设置与定向探测
 
-先在 POINT MODE 手动打开 Acquire 旁的小三角。按测试机实际 PID 和谱名预览：
+在连机工作站用两个已确认点位各测 **3 次**。在 Bruker 切到 **POINT MODE**，按下面顺序逐条执行。每步按钮仍通过 Bruker 界面手动操作。探测命令只读。先在任务管理器确认 Bruker 的 PID，重启 Bruker 后重新确认。
+
+### 1. 在 PowerShell 准备命令
+
+从仓库根目录执行下面整段。把 `15848` 换成实机 PID。若本机环境目录是 `.venv`，把 `$py` 那一行改成 `.\.venv\Scripts\python.exe`。后续命令在同一个 PowerShell 窗口执行。
 
 ```powershell
-python -m wd_xrf_helper preset --pid 1234 --spectrum-name 7973-1 --count 3
+$brukerPid = 15848
+$py = '.\.venv-local\Scripts\python.exe'
+$logDir = '.\xrf-probe'
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+
+function Save-XrfProbe {
+    param([string]$FileName, [string[]]$ProbeArgs)
+    & $py -m wd_xrf_helper inspect --pid $brukerPid --backend win32 @ProbeArgs 2>&1 |
+        Tee-Object -Variable probeOutput | Out-Host
+    $probeOutput | Out-File (Join-Path $logDir $FileName) -Encoding utf8
+}
+
+$cursorProbe = @('--at-cursor')
+$cyclicProbe = @('--window-class', 'TCyclicMeasurementForm.UnicodeClass', '--details', '--depth', '2')
 ```
 
-预览会列出 Name、Count、Number、Pause。确认与界面字段对应后，再加 `--apply`。执行后请在 4 秒内切回采集设置弹窗。命令只预填 `Name=7973-1`、`Count=3` 和 `Number=1`，随后读回三个值。检查循环开关、自动编号、测量条件及其他原设置，再手动按 OK。下一测点可用 `7973-2`，Number 仍从 1 开始。预填功能需在现场验证。
+每条 `--at-cursor` 命令只抓一个目标。运行后有 **3 秒**切回 Bruker 并把鼠标移到按钮上。鼠标停稳，等输出后再点击。每个按钮用对应的文件名。若只抓到 `TPanel`，保留输出并附上当时的界面截图，标明按钮位置。
 
-若要核对无法按标题过滤的弹窗，使用类名。对于 Win32 树中没有名字的按钮，运行下方第二条命令后把鼠标移到目标并保持。程序读取窗口、父级及坐标偏移，方便与同状态截图对照。
+### 2. 打开采集设置并抓取控件
+
+先悬停在 `Acquire` 旁的小三角，抓完再手动点开。保持弹窗打开后抓控件树。若弹窗会在切回 PowerShell 时关闭，可以先运行命令，再立即切回 Bruker 打开。
 
 ```powershell
-python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-class TSpectrumCancelModeForm.UnicodeClass --details --depth 8
-python -m wd_xrf_helper inspect --pid 1234 --backend win32 --at-cursor
+Save-XrfProbe '01-acquire-dropdown.txt' $cursorProbe
+Save-XrfProbe '02-acquire-settings.txt' @('--window-class', 'TSpectrumCancelModeForm.UnicodeClass', '--details', '--depth', '8')
 ```
 
-`--details` 增加可见性、启用状态和矩形。运行中与结束后各抓一次 `TCyclicMeasurementForm.UnicodeClass` 能比对进度窗状态。采集按钮、导出菜单及 Stage 移动仍由操作员操作。
+如果要验证预填，用下面第一条命令预览 `Name`、`Count`、`Number`、`Pause`。确认与界面对应后再执行第二条，并在 **4 秒内**切回设置弹窗。该命令只预填 `Name=7973-1`、`Count=3`、`Number=1`。本次也可以手动填写。
+
+```powershell
+& $py -m wd_xrf_helper preset --pid $brukerPid --spectrum-name 7973-1 --count 3
+& $py -m wd_xrf_helper preset --pid $brukerPid --spectrum-name 7973-1 --count 3 --apply
+Save-XrfProbe '03-settings-ok.txt' $cursorProbe
+```
+
+最后一条悬停在弹窗的 `OK` 上。抓完后核对循环开关、自动编号及测量方法，手动点 `OK`。
+
+### 3. 抓取 Acquire 和整组采集状态
+
+第一条悬停在 `Acquire` 主按钮上。抓完后手动按一次 `Acquire`。第二条在三次循环仍在运行时执行，第三条等全部三次结束、打开保存菜单前再执行。
+
+```powershell
+Save-XrfProbe '04-acquire-button.txt' $cursorProbe
+Save-XrfProbe '05-cyclic-running.txt' $cyclicProbe
+Save-XrfProbe '06-cyclic-finished.txt' $cyclicProbe
+```
+
+后两条使用同一组参数，只换日志名，便于对比 `visible`、`enabled` 和窗口是否仍存在。结束后如果显示「没有找到匹配窗口」，也保留输出。若短测结束太快，优先记录采集中和整组结束后的截图。
+
+### 4. 抓取全选和保存
+
+按表中的顺序操作。每条命令输出后，再手动点击刚抓取的目标。保存时核对当前点的三条独立 `.spx` 已写入目标目录。
+
+| 界面状态 | 悬停目标与输出文件 |
+|---|---|
+| 整组结束，光谱列表可用 | 全选 → `07-select-all.txt` |
+| 本点结果已全选 | 双向箭头 → `08-export-arrow.txt` |
+| 导出菜单已展开 | 光谱区的 `Save` → `09-export-save.txt` |
+| `SAVE SPECTRUM` 对话框已打开 | 保存确认按钮 → `11-save-confirm.txt` |
+
+```powershell
+Save-XrfProbe '07-select-all.txt' $cursorProbe
+Save-XrfProbe '08-export-arrow.txt' $cursorProbe
+Save-XrfProbe '09-export-save.txt' $cursorProbe
+Save-XrfProbe '10-save-dialog.txt' @('--window-title', 'SAVE SPECTRUM', '--details', '--depth', '8')
+Save-XrfProbe '11-save-confirm.txt' $cursorProbe
+```
+
+第 10 步是在对话框打开时抓控件树。现场标题若不同，把 `SAVE SPECTRUM` 替换成实际标题。
+
+### 5. 保存后抓取 Stage 和到位状态
+
+先悬停左上方 `Stage`，抓完再手动打开载台配置。打开后抓 `CONFIGURATION STAGE` 控件树。接着分别悬停 X 输入框和 `Go!`。按现场已确认的步长和移动路径，只改 X，手动执行移动。到位后记录主界面的 **实际 X/Y/Z 和状态**，并附一张截图。
+
+```powershell
+Save-XrfProbe '12-stage-button.txt' $cursorProbe
+Save-XrfProbe '13-stage-dialog.txt' @('--window-class', 'TStageControlSettingsForm.UnicodeClass', '--details', '--depth', '6')
+Save-XrfProbe '14-stage-x-field.txt' $cursorProbe
+Save-XrfProbe '15-stage-go.txt' $cursorProbe
+Save-XrfProbe '16-stage-arrived.txt' @('--window-title', 'POINT MODE', '--details', '--depth', '8', '--max-controls', '300')
+```
+
+下一点再次打开采集设置，短测 `Count` 仍为 `3`，`Name` 改成 `7973-2`，`Number` 重置为 `1`。把 `xrf-probe` 目录和关键状态截图一并打包。可附一组实际保存的 `.spx` 文件名，用于确认点位后缀和点内编号格式。
 
 ## 使用流程
 
