@@ -9,6 +9,7 @@ import sys
 
 from .core import Workflow, WorkflowError, load_batch
 from .probe import inspect
+from .preset import preset
 from .simulation import simulate_point
 
 
@@ -52,15 +53,30 @@ def main():
     probe.add_argument("--max-controls", type=int, default=120, help="最大输出项数（含窗口），默认为 120")
     probe.add_argument("--timeout", type=int, default=15, help="总体探测超时秒数，默认为 15")
     probe.add_argument("--window-title", help="只探测标题包含此文字的窗口，不区分大小写")
+    probe.add_argument("--window-class", help="只探测指定类名的窗口，精确匹配")
+    probe.add_argument("--details", action="store_true", help="显示可见、启用和控件矩形")
+    probe.add_argument("--at-cursor", action="store_true", help="3 秒后读取鼠标下方 Win32 控件及父窗口")
+    settings = commands.add_parser("preset", help="预览或填写已打开的 Point Mode 采集参数")
+    settings.add_argument("--pid", required=True, type=int)
+    settings.add_argument("--spectrum-name", required=True)
+    settings.add_argument("--count", required=True, type=int)
+    settings.add_argument("--apply", action="store_true", help="填写输入框；仍由操作员确认对话框")
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
     ):
         probe.error("PID、输出项数和超时必须为正数，深度必须为 0–20")
+    if args.command == "inspect" and args.at_cursor and (
+        args.backend != "win32" or args.window_title or args.window_class
+    ):
+        probe.error("--at-cursor 只支持 win32，且不能同时按标题或类名过滤")
     try:
+        if args.command == "preset":
+            return preset(args.pid, args.spectrum_name, args.count, args.apply)
         if args.command == "inspect":
             return inspect(args.pid, args.backend, args.depth, args.max_controls,
-                           args.timeout, args.window_title)
+                           args.timeout, args.window_title, args.window_class,
+                           args.details, args.at_cursor)
         database = args.database.resolve()
         database.parent.mkdir(parents=True, exist_ok=True)
         with instance_lock():

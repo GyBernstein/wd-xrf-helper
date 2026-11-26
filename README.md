@@ -2,7 +2,7 @@
 
 Bruker M4 TORNADO Point Mode 的 Windows 值守辅助工具。默认每点 100 次，由 Bruker 的 Cyclic acquisition 执行。工具管理每个点的设置确认、定位、光谱命名、保存核验及恢复。同一批次的末点也必须核验并提交。
 
-当前版本支持离线模拟、Windows 只读控件探测和现场人工确认流程。实际移动、Acquire、原生保存和导出由操作员在 Bruker 界面执行。自动操作需要现场取得控件与状态证据后接入。
+当前版本支持离线模拟、Windows 只读控件探测、采集参数预填和现场人工确认流程。实际移动、Acquire、原生保存和导出由操作员在 Bruker 界面执行。自动操作需要现场取得控件与状态证据后接入。
 
 ## 运行
 
@@ -30,6 +30,25 @@ python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-title "窗�
 ```
 
 若某个后端卡在系统读取，达到超时会结束只读子进程并返回退出码 124，已输出的内容保留。也可用 Ctrl+C 取消。
+
+## 现场采集设置与定向探测
+
+先在 POINT MODE 手动打开 Acquire 旁的小三角。按测试机实际 PID 和谱名预览：
+
+```powershell
+python -m wd_xrf_helper preset --pid 1234 --spectrum-name 7973-1 --count 3
+```
+
+预览会列出 Name、Count、Number、Pause。确认与界面字段对应后，再加 `--apply`。执行后请在 4 秒内切回采集设置弹窗。命令只预填 `Name=7973-1`、`Count=3` 和 `Number=1`，随后读回三个值。检查循环开关、自动编号、测量条件及其他原设置，再手动按 OK。下一测点可用 `7973-2`，Number 仍从 1 开始。预填功能需在现场验证。
+
+若要核对无法按标题过滤的弹窗，使用类名。对于 Win32 树中没有名字的按钮，运行下方第二条命令后把鼠标移到目标并保持。程序读取窗口、父级及坐标偏移，方便与同状态截图对照。
+
+```powershell
+python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-class TSpectrumCancelModeForm.UnicodeClass --details --depth 8
+python -m wd_xrf_helper inspect --pid 1234 --backend win32 --at-cursor
+```
+
+`--details` 增加可见性、启用状态和矩形。运行中与结束后各抓一次 `TCyclicMeasurementForm.UnicodeClass` 能比对进度窗状态。采集按钮、导出菜单及 Stage 移动仍由操作员操作。
 
 ## 使用流程
 
