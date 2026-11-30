@@ -11,6 +11,7 @@ from .actions import operate
 from .core import Workflow, WorkflowError, load_batch
 from .probe import inspect
 from .preset import preset
+from .run_two import run_two_points
 from .simulation import simulate_point
 from .watch_point import watch_point
 
@@ -40,6 +41,14 @@ def instance_lock():
         except OSError as exc:
             raise WorkflowError("此账号下已有一个运行实例") from exc
         yield
+
+
+def add_stage_options(parser):
+    parser.add_argument("--actual-x", required=True, help="人工核对的当前位置 X (mm)")
+    parser.add_argument("--step-x", required=True, help="本次相对 X 步长 (mm)")
+    parser.add_argument("--x-min", required=True, help="现场确认的 X 下限 (mm)")
+    parser.add_argument("--x-max", required=True, help="现场确认的 X 上限 (mm)")
+    parser.add_argument("--max-step", required=True, help="现场确认的单次 X 最大绝对步长 (mm)")
 
 
 def main():
@@ -80,17 +89,24 @@ def main():
         action.add_argument("--pid", required=True, type=int)
         action.add_argument("--apply", action="store_true", help="执行一次；省略时只预览")
         if name == "stage-go":
-            action.add_argument("--actual-x", required=True, help="人工核对的当前位置 X (mm)")
-            action.add_argument("--step-x", required=True, help="本次相对 X 步长 (mm)")
-            action.add_argument("--x-min", required=True, help="现场确认的 X 下限 (mm)")
-            action.add_argument("--x-max", required=True, help="现场确认的 X 上限 (mm)")
-            action.add_argument("--max-step", required=True, help="现场确认的单次 X 最大绝对步长 (mm)")
+            add_stage_options(action)
         if name == "save-point":
             action.add_argument("--output-root", required=True, type=Path)
             action.add_argument("--material", required=True)
             action.add_argument("--spectrum-name", required=True)
             action.add_argument("--count", required=True, type=int)
             action.add_argument("--save-timeout", type=int, default=120)
+    two = commands.add_parser("run-two-points", help="从已配置首点开始，执行一次两点试跑")
+    two.add_argument("--pid", required=True, type=int)
+    two.add_argument("--output-root", required=True, type=Path)
+    two.add_argument("--material", required=True)
+    two.add_argument("--spectrum-base", required=True, help="谱名前缀，例如 7973")
+    two.add_argument("--first-number", type=int, default=1, help="起始点号（默认 1）")
+    two.add_argument("--count", type=int, default=3, help="每点循环次数（默认 3）")
+    two.add_argument("--cycle-timeout", type=int, default=14400)
+    two.add_argument("--save-timeout", type=int, default=120)
+    two.add_argument("--apply", action="store_true", help="实际执行两点试跑")
+    add_stage_options(two)
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
@@ -101,6 +117,10 @@ def main():
     ):
         probe.error("--at-cursor 只支持 win32，且不能同时按标题或类名过滤")
     try:
+        if args.command == "run-two-points":
+            with instance_lock():
+                run_two_points(args)
+            return 0
         if args.command == "point-action":
             if args.pid <= 0 or (args.action == "save-point" and args.save_timeout <= 0):
                 raise WorkflowError("PID 和超时必须为正数")

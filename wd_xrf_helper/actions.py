@@ -7,7 +7,7 @@ import re
 import time
 
 from .core import WorkflowError, decimal, identifier
-from .preset import unique
+from .preset import SETTINGS_CLASS, unique
 from .watch_point import PointModeWindow, SpectrumFiles, validate_point_options, wait_stable
 
 
@@ -28,6 +28,7 @@ class Anchor:
 ANCHORS = {
     "acquire": Anchor(("TPanel", "TPanel", "TSpectrumMeasureFrame"), (274, 31), (510, 510), (51, 51)),
     "settings": Anchor(("TPanel", "TPanel", "TSpectrumMeasureFrame"), (319, 33), (510, 510), (51, 51)),
+    "settings-ok": Anchor(("TPanel", "TPanel", SETTINGS_CLASS), (161, 15), (359, 366), (33, 33)),
     "stage-open": Anchor(("TRTMultiGrid.UnicodeClass", "TPanel", "THardwareMeasureFrame"),
                          (157, 71), (2535, 2543), (81, 81)),
     "stage-go": Anchor(("TPanel", "TPanel", "TPanel", STAGE), (357, 317), (440, 440), (525, 525)),
@@ -55,10 +56,12 @@ class OperatorWindow(PointModeWindow):
     def __init__(self, pid):
         # Initialize DPI handling the same way as the original Win32 probe.
         from pywinauto import mouse
+        from pywinauto.controls.hwndwrapper import HwndWrapper
         from pywinauto.controls.win32_controls import EditWrapper
 
         self.mouse = mouse
         self.edit = EditWrapper
+        self.wrap = HwndWrapper
         super().__init__(pid)
 
     def popup(self, class_name, titles=()):
@@ -108,7 +111,10 @@ class OperatorWindow(PointModeWindow):
         return unique(candidates, f"{action} 的日志布局锚点")
 
     def check_foreground(self, root):
-        if (self.gui.GetForegroundWindow() != root or not self.gui.IsWindowEnabled(root)):
+        foreground = self.gui.GetForegroundWindow()
+        owned_menu = (foreground == self.main and self.gui.GetClassName(root) == EXPORT
+                      and self.gui.GetParent(root) == self.main)
+        if (foreground != root and not owned_menu) or not self.gui.IsWindowEnabled(root):
             raise WorkflowError("目标 Bruker 窗口不在前台或当前禁用")
 
     def click(self, root, action):
@@ -189,9 +195,10 @@ def selected_names(text, expected):
     return names
 
 
-def save_spectra(window, root, args):
-    validate_point_options(args.pid, args.spectrum_name, args.count, 1)
-    directory = export_directory(args.output_root, args.material)
+def save_spectra(window, root, args, *, directory=None):
+    validate_point_options(args.pid, args.spectrum_name, args.count, args.save_timeout)
+    if directory is None:
+        directory = export_directory(args.output_root, args.material)
     if not directory.is_relative_to(Path(args.output_root).expanduser().resolve(strict=True)):
         raise WorkflowError("目标目录不在指定保存前缀内")
     if directory.resolve() != directory:

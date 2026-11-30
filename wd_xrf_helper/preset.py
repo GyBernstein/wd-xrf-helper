@@ -61,7 +61,7 @@ def locate_fields(dialog):
     return {"Name": name, "Count": count, "Number": number, "Pause": pause}
 
 
-def fill_fields(fields, name, count, apply, dialog_handle, foreground):
+def fill_fields(fields, name, count, apply, dialog_handle, foreground, *, report_manual_confirmation=True):
     planned = {"Name": name, "Count": str(count), "Number": "1"}
     for label, control in fields.items():
         if label in planned and not control.is_enabled():
@@ -80,7 +80,10 @@ def fill_fields(fields, name, count, apply, dialog_handle, foreground):
     for label, value in planned.items():
         if fields[label].window_text() != value:
             raise WorkflowError(f"{label} 写入后读回不匹配，请人工核对设置")
-    print("三个输入框读回一致。请在 Bruker 核对开关和数值，再手动点击 OK。")
+    if report_manual_confirmation:
+        print("三个输入框读回一致。请在 Bruker 核对开关和数值，再手动点击 OK。")
+    else:
+        print("三个采集设置输入框读回一致。")
 
 
 def worker(pid, name, count, apply):

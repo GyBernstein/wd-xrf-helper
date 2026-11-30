@@ -126,8 +126,7 @@ def wait_stable(read, seconds, stable_seconds, *, clock=time.monotonic, sleep=ti
     return None
 
 
-def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emit=print, *, trigger=None):
-    files.verify_empty()
+def observe_cycle(window, start_timeout, cycle_timeout, emit=print, *, trigger=None):
     if window.running():
         raise WorkflowError("已有循环在运行，请在下一次点击 Acquire 前启动监视")
     if trigger is None:
@@ -139,6 +138,11 @@ def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emi
     emit("已观察到循环采集开始。", flush=True)
     if wait_stable(lambda: not window.running(), cycle_timeout, 1) is None:
         raise WorkflowError("超时，循环采集窗口尚未稳定退出")
+
+
+def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emit=print, *, trigger=None):
+    files.verify_empty()
+    observe_cycle(window, start_timeout, cycle_timeout, emit, trigger=trigger)
     emit(f"循环窗口已退出。请在 Bruker 核对结果并导出本点全部 .spx 到 {files.directory}", flush=True)
 
     def read_export():
