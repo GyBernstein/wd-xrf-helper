@@ -11,6 +11,7 @@ from .core import Workflow, WorkflowError, load_batch
 from .probe import inspect
 from .preset import preset
 from .simulation import simulate_point
+from .watch_point import watch_point
 
 
 def default_data():
@@ -61,6 +62,14 @@ def main():
     settings.add_argument("--spectrum-name", required=True)
     settings.add_argument("--count", required=True, type=int)
     settings.add_argument("--apply", action="store_true", help="填写输入框；仍由操作员确认对话框")
+    watch = commands.add_parser("watch-point", help="监视单点循环与 .spx 导出")
+    watch.add_argument("--pid", required=True, type=int)
+    watch.add_argument("--spectrum-name", required=True)
+    watch.add_argument("--count", required=True, type=int)
+    watch.add_argument("--export-dir", required=True, type=Path)
+    watch.add_argument("--start-timeout", type=int, default=90, help="等待启动秒数（默认 90）")
+    watch.add_argument("--cycle-timeout", type=int, default=14400, help="等待整组退出秒数（默认 14400）")
+    watch.add_argument("--save-timeout", type=int, default=600, help="等待人工保存秒数（默认 600）")
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
@@ -71,6 +80,10 @@ def main():
     ):
         probe.error("--at-cursor 只支持 win32，且不能同时按标题或类名过滤")
     try:
+        if args.command == "watch-point":
+            watch_point(args.pid, args.spectrum_name, args.count, args.export_dir,
+                        args.start_timeout, args.cycle_timeout, args.save_timeout)
+            return 0
         if args.command == "preset":
             return preset(args.pid, args.spectrum_name, args.count, args.apply)
         if args.command == "inspect":
@@ -97,6 +110,9 @@ def main():
             else:
                 from .desktop import run_desktop
                 run_desktop(database)
+    except KeyboardInterrupt:
+        print("操作已取消。", file=sys.stderr)
+        return 130
     except (OSError, ValueError, TypeError, KeyError, ImportError, RuntimeError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1

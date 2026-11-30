@@ -124,6 +124,23 @@ Save-XrfProbe '16-stage-arrived.txt' @('--window-title', 'POINT MODE', '--detail
 
 下一点再次打开采集设置，短测 `Count` 仍为 `3`，`Name` 改成 `7973-2`，`Number` 重置为 `1`。把 `xrf-probe` 目录和关键状态截图一并打包。可附一组实际保存的 `.spx` 文件名，用于确认点位后缀和点内编号格式。
 
+## 单点试跑与自动核对
+
+在连机工作站的 **POINT MODE** 做一个点、3 次短测。可以先用上面的 `preset` 预填 `Name=7973-1`、`Count=3`、`Number=1`。关闭设置弹窗后，先启动监视，再手动点击一次 `Acquire`。
+
+```powershell
+$brukerPid = 15848  # 改成实机 PID
+$py = '.\.venv-local\Scripts\python.exe'  # 按本机环境修改
+$exportDir = New-Item -ItemType Directory -Force '.\xrf-exports\7973-1'
+& $py -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir.FullName
+```
+
+1. 显示「监视已就绪」后，在 Bruker 手动点击一次 `Acquire`。工具需要先看到循环窗口出现，再看到它稳定隐藏。
+2. 显示「循环窗口已退出」后，在 Bruker 确认整组正常结束，并全选本点光谱，通过 `Save` 导出到命令指定的本地目录。
+3. 工具按现场观察到的格式核对 `7973-1 1.spx` 至 `7973-1 3.spx`。文件应当是此次新增、可读、非空且大小与写入时间稳定。命令启动前若已有同点文件，使用新目录。工具核验文件和编号，试点时另用 Bruker 打开导出文件确认内容。
+
+三个超时可通过 `--start-timeout`、`--cycle-timeout`、`--save-timeout` 设置，默认分别为 90 秒、4 小时和 10 分钟。`Ctrl+C` 只取消监视。保存确认后仍由操作员核对载台到位并启动下一点。这个命令独立运行，桌面批次状态需要按原流程提交。
+
 ## 使用流程
 
 1. 先用示例导入模拟批次。使用“模拟当前点”逐点检查名称、阶段和产物，或用命令行模拟完成整个批次。

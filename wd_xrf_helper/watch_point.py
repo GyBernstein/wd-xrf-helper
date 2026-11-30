@@ -1,0 +1,160 @@
+"""Observe one operator-started Point Mode cycle and its exported spectra."""
+
+import re
+import sys
+import time
+from pathlib import Path
+
+from .core import WorkflowError
+from .preset import MAIN_CLASS, unique
+
+
+CYCLIC_CLASS = "TCyclicMeasurementForm.UnicodeClass"
+POLL_SECONDS = 0.25
+
+
+class PointModeWindow:
+    def __init__(self, pid):
+        if sys.platform != "win32":
+            raise WorkflowError("采集状态监视需要 Windows")
+        import pywintypes
+        import win32gui
+        import win32process
+
+        self.win_error = pywintypes.error
+        self.gui = win32gui
+        self.process = win32process
+        self.pid = pid
+        self.main, _ = self.snapshot()
+        self.thread_id = self.process.GetWindowThreadProcessId(self.main)[0]
+
+    def snapshot(self):
+        main, cycling = [], []
+
+        def observe(handle, _):
+            try:
+                if not self.gui.IsWindowVisible(handle):
+                    return True
+                if self.process.GetWindowThreadProcessId(handle)[1] != self.pid:
+                    return True
+                window_class = self.gui.GetClassName(handle)
+                if window_class == CYCLIC_CLASS:
+                    cycling.append(handle)
+                elif (window_class == MAIN_CLASS
+                      and self.gui.GetWindowText(handle).strip().casefold() == "point mode"):
+                    main.append(handle)
+            except self.win_error:
+                if self.gui.IsWindow(handle):
+                    raise
+            return True
+
+        self.gui.EnumWindows(observe, None)
+        main_handle = unique(main, "POINT MODE 主窗口")
+        if len(cycling) > 1:
+            raise WorkflowError("发现多个可见的循环采集窗口")
+        return main_handle, bool(cycling)
+
+    def running(self):
+        main_handle, cycling = self.snapshot()
+        if (main_handle != self.main
+                or self.process.GetWindowThreadProcessId(main_handle)[0] != self.thread_id):
+            raise WorkflowError("Bruker 窗口已变更，请核对当前循环")
+        return cycling
+
+
+class SpectrumFiles:
+    def __init__(self, directory, name, count):
+        self.directory = Path(directory).resolve(strict=True)
+        if not self.directory.is_dir():
+            raise WorkflowError("导出路径必须是现有目录")
+        self.pattern = re.compile(rf"{re.escape(name)} [0-9]+\.spx", re.IGNORECASE | re.ASCII)
+        self.expected = {f"{name} {number}.spx".casefold() for number in range(1, count + 1)}
+        self.missing = self.expected.copy()
+
+    def current_files(self):
+        found = {}
+        for path in self.directory.iterdir():
+            if not self.pattern.fullmatch(path.name):
+                continue
+            key = path.name.casefold()
+            if key in found:
+                raise WorkflowError(f"发现重名光谱：{path.name}")
+            if key not in self.expected:
+                raise WorkflowError(f"发现超出本点编号范围的文件：{path.name}")
+            if path.is_symlink() or not path.is_file():
+                raise WorkflowError(f"目标不是常规光谱文件：{path.name}")
+            found[key] = path
+        return found
+
+    def verify_empty(self):
+        if self.current_files():
+            raise WorkflowError("导出目录已有本点光谱，请换一个目录或核对谱名后再开始")
+
+    def snapshot(self):
+        current = self.current_files()
+        self.missing = self.expected - current.keys()
+        if self.missing:
+            return None
+        stamps = []
+        for path in sorted(current.values(), key=lambda item: item.name.casefold()):
+            try:
+                with path.open("rb") as stream:
+                    if not stream.read(1):
+                        return None
+                    info = path.stat()
+            except (FileNotFoundError, PermissionError):
+                return None
+            stamps.append((path, info.st_size, info.st_mtime_ns))
+        return tuple(stamps)
+
+
+def wait_stable(read, seconds, stable_seconds, *, clock=time.monotonic, sleep=time.sleep):
+    deadline = clock() + seconds
+    previous = None
+    changed_at = None
+    while clock() < deadline:
+        value = read()
+        now = clock()
+        if now >= deadline:
+            break
+        if not value or value != previous:
+            changed_at = now
+        if value and now - changed_at >= stable_seconds:
+            return value
+        previous = value
+        sleep(min(POLL_SECONDS, deadline - now))
+    return None
+
+
+def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emit=print):
+    files.verify_empty()
+    if window.running():
+        raise WorkflowError("已有循环在运行，请在下一次点击 Acquire 前启动监视")
+    emit("监视已就绪。请在 Bruker 手动核对参数并点击一次 Acquire。", flush=True)
+    if wait_stable(window.running, start_timeout, 0) is None:
+        raise WorkflowError("超时，未观察到循环采集窗口出现")
+    emit("已观察到循环采集开始。", flush=True)
+    if wait_stable(lambda: not window.running(), cycle_timeout, 1) is None:
+        raise WorkflowError("超时，循环采集窗口尚未稳定退出")
+    emit(f"循环窗口已退出。请在 Bruker 核对结果并导出本点全部 .spx 到 {files.directory}", flush=True)
+
+    def read_export():
+        if window.running():
+            raise WorkflowError("保存核对期间又出现循环采集窗口，请核对本点状态")
+        return files.snapshot()
+
+    results = wait_stable(read_export, save_timeout, 2)
+    if results is None:
+        if files.missing:
+            missing = ", ".join(sorted(files.missing)[:8])
+            raise WorkflowError(f"保存核验超时，仍缺少 {len(files.missing)} 个文件（示例：{missing}）")
+        raise WorkflowError("保存核验超时，文件仍在写入、为空或暂不可读")
+    emit(f"核验通过：{len(results)} 个本点新 .spx 文件，可读且大小与修改时间已稳定。", flush=True)
+
+
+def watch_point(pid, name, count, directory, start_timeout, cycle_timeout, save_timeout):
+    if (pid <= 0 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name)
+            or not 1 <= count <= 100 or min(start_timeout, cycle_timeout, save_timeout) <= 0):
+        raise WorkflowError("请输入正确的 PID、谱名前缀、1–100 次采集和正数超时")
+    monitor_point(PointModeWindow(pid), SpectrumFiles(directory, name, count),
+                  start_timeout, cycle_timeout, save_timeout)
