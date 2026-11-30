@@ -126,11 +126,14 @@ def wait_stable(read, seconds, stable_seconds, *, clock=time.monotonic, sleep=ti
     return None
 
 
-def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emit=print):
+def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emit=print, *, trigger=None):
     files.verify_empty()
     if window.running():
         raise WorkflowError("已有循环在运行，请在下一次点击 Acquire 前启动监视")
-    emit("监视已就绪。请在 Bruker 手动核对参数并点击一次 Acquire。", flush=True)
+    if trigger is None:
+        emit("监视已就绪。请在 Bruker 手动核对参数并点击一次 Acquire。", flush=True)
+    else:
+        trigger()
     if wait_stable(window.running, start_timeout, 0) is None:
         raise WorkflowError("超时，未观察到循环采集窗口出现")
     emit("已观察到循环采集开始。", flush=True)
@@ -152,9 +155,27 @@ def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emi
     emit(f"核验通过：{len(results)} 个本点新 .spx 文件，可读且大小与修改时间已稳定。", flush=True)
 
 
-def watch_point(pid, name, count, directory, start_timeout, cycle_timeout, save_timeout):
+def validate_point_options(pid, name, count, *timeouts):
     if (pid <= 0 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name)
-            or not 1 <= count <= 100 or min(start_timeout, cycle_timeout, save_timeout) <= 0):
+            or not 1 <= count <= 100 or min(timeouts) <= 0):
         raise WorkflowError("请输入正确的 PID、谱名前缀、1–100 次采集和正数超时")
-    monitor_point(PointModeWindow(pid), SpectrumFiles(directory, name, count),
-                  start_timeout, cycle_timeout, save_timeout)
+
+
+def watch_point(pid, name, count, directory, start_timeout, cycle_timeout, save_timeout, click_acquire=False):
+    validate_point_options(pid, name, count, start_timeout, cycle_timeout, save_timeout)
+    files = SpectrumFiles(directory, name, count)
+    if not click_acquire:
+        monitor_point(PointModeWindow(pid), files, start_timeout, cycle_timeout, save_timeout)
+        return
+
+    from .actions import OperatorWindow
+    window = OperatorWindow(pid)
+    window.locate(window.main, "acquire")
+
+    def trigger():
+        print("请在 4 秒内切回 POINT MODE。工具将按一次 Acquire。", flush=True)
+        time.sleep(4)
+        files.verify_empty()
+        window.click(window.main, "acquire")
+
+    monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, trigger=trigger)

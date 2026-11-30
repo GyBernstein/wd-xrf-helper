@@ -1,0 +1,97 @@
+from datetime import date
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from wd_xrf_helper.actions import (
+    ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory, move_stage, save_spectra, selected_names,
+)
+from wd_xrf_helper.core import WorkflowError
+
+
+class PointActionsTest(unittest.TestCase):
+    def test_rebases_acquire_to_toolbar_and_rejects_unfamiliar_layout(self):
+        rect = (571, 465, 1081, 516)
+        self.assertEqual((845, 496), anchor_point(ANCHORS["acquire"], rect))
+        self.assertEqual((856, 508), anchor_point(ANCHORS["acquire"], (582, 477, 1092, 528)))
+        self.assertIsNone(anchor_point(ANCHORS["acquire"], (571, 465, 900, 516)))
+
+    def test_click_rejects_obscured_control(self):
+        window = Mock()
+        window.running.return_value = False
+        window.locate.return_value = (1, (845, 496))
+        window.gui.WindowFromPoint.return_value = 2
+        with self.assertRaisesRegex(WorkflowError, "遮挡"):
+            OperatorWindow.click(window, 4, "acquire")
+        window.mouse.click.assert_not_called()
+        window.gui.WindowFromPoint.return_value = 1
+        OperatorWindow.click(window, 4, "acquire")
+        window.mouse.click.assert_called_once_with(button="left", coords=(845, 496))
+
+    def test_stage_target_checks_range_and_max_step(self):
+        start, target = calculate_stage_target("118.872", "-0.5", "118", "120", "0.5")
+        self.assertEqual("-0.500", str(target - start))
+        with self.assertRaisesRegex(WorkflowError, "范围"):
+            calculate_stage_target("118.872", "0.5", "118", "119", "0.5")
+        with self.assertRaisesRegex(WorkflowError, "单次上限"):
+            calculate_stage_target("118.872", "0.5", "118", "120", "0.1")
+
+    @patch("builtins.print")
+    def test_stage_only_clicks_go_after_x_readback_and_unchanged_y_z(self, _):
+        window = Mock()
+        x, y, z = window.stage_fields.return_value = [Mock(), Mock(), Mock()]
+        x.window_text.side_effect = ("118.872", "119.372")
+        y.window_text.side_effect = ("79.344", "79.345")
+        z.window_text.return_value = "112.509"
+        args = SimpleNamespace(actual_x="118.872", step_x="0.5", x_min="118",
+                               x_max="120", max_step="0.5", apply=True)
+        with self.assertRaisesRegex(WorkflowError, "Y/Z"):
+            move_stage(window, 4, args)
+        x.set_edit_text.assert_called_once_with("119.372")
+        y.set_edit_text.assert_not_called()
+        z.set_edit_text.assert_not_called()
+        window.click.assert_not_called()
+
+    def test_date_material_path_and_component_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            today = date(2026, 11, 30)
+            self.assertEqual(Path(folder).resolve() / "261130" / "RB23001",
+                             export_directory(folder, "RB23001", today))
+            with self.assertRaises(WorkflowError):
+                export_directory(folder, "../outside", today)
+
+    def test_save_selection_rejects_missing_foreign_and_duplicate_files(self):
+        expected = {"7973-1 1.spx", "7973-1 2.spx"}
+        self.assertEqual(["7973-1 1.spx", "7973-1 2.spx"],
+                         selected_names('"7973-1 1.spx""7973-1 2.spx"', expected))
+        for text in ('"7973-1 1.spx"', '"7973-1 1.spx""7973-2 2.spx"',
+                     '"7973-1 1.spx""7973-1 1.spx"', '"..\\7973-1 1.spx""7973-1 2.spx"'):
+            with self.subTest(text=text), self.assertRaises(WorkflowError):
+                selected_names(text, expected)
+
+    @patch("builtins.print")
+    def test_save_writes_checked_paths_for_all_spectra(self, _):
+        names = ["7973-1 1.spx", "7973-1 2.spx"]
+        with tempfile.TemporaryDirectory() as folder:
+            expected = export_directory(folder, "RB23001")
+            window = Mock()
+            window.popup.return_value = None
+            window.gui.GetWindowText.return_value = "Bruker Nano spectra (*.spx)"
+            window.children.side_effect = ([12], [13])
+            field = window.edit.return_value
+            paths = " ".join(f'"{expected / name}"' for name in names)
+            field.window_text.side_effect = ('"7973-1 1.spx""7973-1 2.spx"', paths)
+            args = SimpleNamespace(pid=123, output_root=folder, material="RB23001", spectrum_name="7973-1",
+                                   count=2, save_timeout=5, apply=True)
+
+            def click(*_):
+                for name in names:
+                    (expected / name).write_bytes(b"test")
+
+            window.click.side_effect = click
+            with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()):
+                save_spectra(window, 4, args)
+            field.set_edit_text.assert_called_once_with(paths)
+            window.click.assert_called_once_with(4, "save-confirm")

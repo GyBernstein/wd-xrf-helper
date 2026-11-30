@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 
+from .actions import operate
 from .core import Workflow, WorkflowError, load_batch
 from .probe import inspect
 from .preset import preset
@@ -70,6 +71,26 @@ def main():
     watch.add_argument("--start-timeout", type=int, default=90, help="等待启动秒数（默认 90）")
     watch.add_argument("--cycle-timeout", type=int, default=14400, help="等待整组退出秒数（默认 14400）")
     watch.add_argument("--save-timeout", type=int, default=600, help="等待人工保存秒数（默认 600）")
+    watch.add_argument("--click-acquire", action="store_true",
+                       help="在操作员确认已到位并核对参数后，按日志布局自动点击一次 Acquire")
+    actions = commands.add_parser("point-action", help="预览或执行一次 Point Mode 界面动作")
+    point_actions = actions.add_subparsers(dest="action", required=True)
+    for name in ("settings", "acquire", "stage-open", "stage-go", "select-all", "export-arrow", "export-save", "save-point"):
+        action = point_actions.add_parser(name)
+        action.add_argument("--pid", required=True, type=int)
+        action.add_argument("--apply", action="store_true", help="执行一次；省略时只预览")
+        if name == "stage-go":
+            action.add_argument("--actual-x", required=True, help="人工核对的当前位置 X (mm)")
+            action.add_argument("--step-x", required=True, help="本次相对 X 步长 (mm)")
+            action.add_argument("--x-min", required=True, help="现场确认的 X 下限 (mm)")
+            action.add_argument("--x-max", required=True, help="现场确认的 X 上限 (mm)")
+            action.add_argument("--max-step", required=True, help="现场确认的单次 X 最大绝对步长 (mm)")
+        if name == "save-point":
+            action.add_argument("--output-root", required=True, type=Path)
+            action.add_argument("--material", required=True)
+            action.add_argument("--spectrum-name", required=True)
+            action.add_argument("--count", required=True, type=int)
+            action.add_argument("--save-timeout", type=int, default=120)
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
@@ -80,9 +101,14 @@ def main():
     ):
         probe.error("--at-cursor 只支持 win32，且不能同时按标题或类名过滤")
     try:
+        if args.command == "point-action":
+            if args.pid <= 0 or (args.action == "save-point" and args.save_timeout <= 0):
+                raise WorkflowError("PID 和超时必须为正数")
+            operate(args)
+            return 0
         if args.command == "watch-point":
             watch_point(args.pid, args.spectrum_name, args.count, args.export_dir,
-                        args.start_timeout, args.cycle_timeout, args.save_timeout)
+                        args.start_timeout, args.cycle_timeout, args.save_timeout, args.click_acquire)
             return 0
         if args.command == "preset":
             return preset(args.pid, args.spectrum_name, args.count, args.apply)

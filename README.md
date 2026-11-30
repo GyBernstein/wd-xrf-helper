@@ -2,7 +2,7 @@
 
 Bruker M4 TORNADO Point Mode 的 Windows 值守辅助工具。默认每点 100 次，由 Bruker 的 Cyclic acquisition 执行。工具管理每个点的设置确认、定位、光谱命名、保存核验及恢复。同一批次的末点也必须核验并提交。
 
-当前版本支持离线模拟、Windows 只读控件探测、采集参数预填和现场人工确认流程。实际移动、Acquire、原生保存和导出由操作员在 Bruker 界面执行。自动操作需要现场取得控件与状态证据后接入。
+当前版本支持离线模拟、Windows 只读控件探测、采集参数预填和现场人工确认流程。已开放现场单步预览和执行，覆盖 Acquire、Stage X 定位及按日期和料号保存。实机验证前使用短测，移动后由操作员核对实际到位。
 
 ## 运行
 
@@ -123,6 +123,54 @@ Save-XrfProbe '16-stage-arrived.txt' @('--window-title', 'POINT MODE', '--detail
 ```
 
 下一点再次打开采集设置，短测 `Count` 仍为 `3`，`Name` 改成 `7973-2`，`Number` 重置为 `1`。把 `xrf-probe` 目录和关键状态截图一并打包。可附一组实际保存的 `.spx` 文件名，用于确认点位后缀和点内编号格式。
+
+## 现场单步自动操作
+
+按现场探测的 Windows 界面布局定位按钮。先预览，再在同一条 `point-action` 命令末尾加 `--apply`，并在提示后 4 秒内切回 Bruker。程序检查窗口、父控件、布局尺寸和点击点的实际命中。现场从 3 次短测开始。若窗口布局或缩放不同，命令会拒绝无法唯一匹配的控件。
+
+### 采集
+
+先在 POINT MODE 按现场方法确认载台实际到位、循环开关、自动编号和测量条件。小三角可用 `point-action settings`，已打开的设置可用 `preset` 预填。手动确认设置后，先预览 `Acquire`。
+
+```powershell
+$brukerPid = 15848  # 改成现场实际值
+$py = '.\.venv-local\Scripts\python.exe'
+& $py -m wd_xrf_helper point-action settings --pid $brukerPid
+& $py -m wd_xrf_helper point-action acquire --pid $brukerPid
+```
+
+`point-action acquire --pid $brukerPid --apply` 会执行一次点击并检查循环窗口是否出现。需要把点击接入单点监视时，使用 `watch-point` 加 `--click-acquire`。监视命令会在同一次操作中验证导出目录无旧结果、点击一次、等待本次循环窗口出现并退出。若后续由 `save-point` 创建日期和料号目录，可在另一个 PowerShell 窗口执行保存，或先建好同一个目录供 `watch-point --export-dir` 监视。
+
+### 按日期和料号保存
+
+循环正常结束后，全选本点的光谱。可手动选中，也可在确认全选未勾选时用 `point-action select-all --pid $brukerPid --apply` 切换一次。打开双向箭头和光谱区 `Save` 可手动操作，或分别通过 `point-action export-arrow` 和 `point-action export-save` 操作。各动作都可先省略 `--apply` 预览。
+
+打开 `SAVE` 或 `SAVE SPECTRUM` 对话框后，用下面命令核对选择和目录。将根目录换成工作站上已存在的目录，料号、谱名和次数换成当次值。
+
+```powershell
+$saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF',
+              '--material', 'RB23001', '--spectrum-name', '7973-1', '--count', '3')
+& $py -m wd_xrf_helper point-action save-point @saveArgs
+& $py -m wd_xrf_helper point-action save-point @saveArgs --apply
+```
+
+按工作站本地日期生成目录。例如 `D:\XRF\261130\RB23001`。文件按固定谱名前缀加组内编号保存，例如 `7973-1 1.spx` 到 `7973-1 3.spx`。程序核对保存窗口列出的名称完整匹配，避免选到上一点的文件。已存在本点文件时停止。实际保存后检查新文件非空、大小和写入时间稳定。
+
+先用 3 个文件试验此版 Bruker 是否接受多个带绝对路径的文件名。若对话框不接受、路径读回截断或出现新弹窗，现场检查原生窗口和输出目录。可手动在原生对话框导航到生成的目录再保存。已有文件要先核对，避免覆盖或重复点击。
+
+### 保存核验通过后换点
+
+`stage-open` 定位的是现场日志中的设备网格 Stage 行。也可手动打开 `CONFIGURATION STAGE`。在弹窗中先预览 `stage-go`，并传入操作员从设备状态读到的实际 X、步长及现场确认的限制。以下用占位变量，运行前请按现场值赋值。
+
+```powershell
+& $py -m wd_xrf_helper point-action stage-open --pid $brukerPid
+$stageArgs = @('--pid', "$brukerPid", '--actual-x', "$actualX", '--step-x', "$stepX",
+               '--x-min', "$xMin", '--x-max', "$xMax", '--max-step', "$maxStep")
+& $py -m wd_xrf_helper point-action stage-go @stageArgs
+& $py -m wd_xrf_helper point-action stage-go @stageArgs --apply
+```
+
+执行时核对弹窗原 X 与人工读到的实际 X，按步长算出目标，只写 X，并确认 Y/Z 未变后点击一次 `Go!`。移动后仍由操作员核对主界面的实际到位，再执行下一点。当前动作以单步命令提供，现场先独立验证各步。
 
 ## 单点试跑与自动核对
 
