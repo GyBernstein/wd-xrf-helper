@@ -6,27 +6,27 @@ Bruker M4 TORNADO Point Mode 的 Windows 值守辅助工具。默认每点 100 �
 
 ## 运行
 
-需要 Python 3.11 或以上。Windows 桌面运行需要 Python 安装中包含 Tcl/Tk。可从仓库根目录直接运行。
+需要 Python 3.11 或以上。Windows 桌面运行需要 Tcl/Tk。从仓库根目录的 PowerShell 直接调用现场已有的 `.venv` 中的 Python。
 
 ```powershell
-python -m wd_xrf_helper
-python -m wd_xrf_helper simulate examples/batch.json
-python -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m wd_xrf_helper
+.\.venv\Scripts\python.exe -m wd_xrf_helper simulate examples/batch.json
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 Windows 只读探测需要可选依赖。在任务管理器查 Bruker PID，并以工作站现行账号运行。分别在空闲、配置、移动、采集、保存对话框阶段观察两个后端。
 
 ```powershell
-python -m pip install ".[windows]"
-python -m wd_xrf_helper inspect --pid 1234 --backend win32
-python -m wd_xrf_helper inspect --pid 1234 --backend uia
+.\.venv\Scripts\python.exe -m pip install ".[windows]"
+.\.venv\Scripts\python.exe -m wd_xrf_helper inspect --pid 1234 --backend win32
+.\.venv\Scripts\python.exe -m wd_xrf_helper inspect --pid 1234 --backend uia
 ```
 
 探测默认最多扫描 3 层子控件、输出 120 项（含顶层窗口），15 秒内结束。输出相同控件的句柄或 UIA Runtime ID 时去重。先只列顶层窗口，再按实际标题查看所需窗口。把下面的 `1234` 和 `窗口标题` 替换成实机值。
 
 ```powershell
-python -m wd_xrf_helper inspect --pid 1234 --backend win32 --depth 0
-python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-title "窗口标题" --depth 4 --max-controls 100 > probe-win32.txt
+.\.venv\Scripts\python.exe -m wd_xrf_helper inspect --pid 1234 --backend win32 --depth 0
+.\.venv\Scripts\python.exe -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-title "窗口标题" --depth 4 --max-controls 100 > probe-win32.txt
 ```
 
 若某个后端卡在系统读取，达到超时会结束只读子进程并返回退出码 124，已输出的内容保留。也可用 Ctrl+C 取消。
@@ -37,17 +37,17 @@ python -m wd_xrf_helper inspect --pid 1234 --backend win32 --window-title "窗�
 
 ### 1. 在 PowerShell 准备命令
 
-从仓库根目录执行下面整段。把 `15848` 换成实机 PID。若本机环境目录是 `.venv`，把 `$py` 那一行改成 `.\.venv\Scripts\python.exe`。后续命令在同一个 PowerShell 窗口执行。
+从仓库根目录执行下面整段。把 `15848` 换成实机 PID。后续命令在同一个 PowerShell 窗口执行。
 
 ```powershell
 $brukerPid = 15848
-$py = '.\.venv-local\Scripts\python.exe'
+$env:PYTHONUTF8 = '1'
 $logDir = '.\xrf-probe'
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
 function Save-XrfProbe {
     param([string]$FileName, [string[]]$ProbeArgs)
-    & $py -m wd_xrf_helper inspect --pid $brukerPid --backend win32 @ProbeArgs 2>&1 |
+    .\.venv\Scripts\python.exe -m wd_xrf_helper inspect --pid $brukerPid --backend win32 @ProbeArgs 2>&1 |
         Tee-Object -Variable probeOutput | Out-Host
     $probeOutput | Out-File (Join-Path $logDir $FileName) -Encoding utf8
 }
@@ -70,8 +70,8 @@ Save-XrfProbe '02-acquire-settings.txt' @('--window-class', 'TSpectrumCancelMode
 如果要验证预填，用下面第一条命令预览 `Name`、`Count`、`Number`、`Pause`。确认与界面对应后再执行第二条，并在 **4 秒内**切回设置弹窗。该命令只预填 `Name=7973-1`、`Count=3`、`Number=1`。本次也可以手动填写。
 
 ```powershell
-& $py -m wd_xrf_helper preset --pid $brukerPid --spectrum-name 7973-1 --count 3
-& $py -m wd_xrf_helper preset --pid $brukerPid --spectrum-name 7973-1 --count 3 --apply
+.\.venv\Scripts\python.exe -m wd_xrf_helper preset --pid $brukerPid --spectrum-name 7973-1 --count 3
+.\.venv\Scripts\python.exe -m wd_xrf_helper preset --pid $brukerPid --spectrum-name 7973-1 --count 3 --apply
 Save-XrfProbe '03-settings-ok.txt' $cursorProbe
 ```
 
@@ -104,11 +104,11 @@ Save-XrfProbe '06-cyclic-finished.txt' $cyclicProbe
 Save-XrfProbe '07-select-all.txt' $cursorProbe
 Save-XrfProbe '08-export-arrow.txt' $cursorProbe
 Save-XrfProbe '09-export-save.txt' $cursorProbe
-Save-XrfProbe '10-save-dialog.txt' @('--window-title', 'SAVE SPECTRUM', '--details', '--depth', '8')
+Save-XrfProbe '10-save-dialog.txt' @('--window-class', 'TRTOpenSaveDialog.UnicodeClass', '--details', '--depth', '8')
 Save-XrfProbe '11-save-confirm.txt' $cursorProbe
 ```
 
-第 10 步是在对话框打开时抓控件树。现场标题若不同，把 `SAVE SPECTRUM` 替换成实际标题。
+第 10 步是在 `SAVE` 或 `SAVE SPECTRUM` 对话框打开时按窗口类名抓控件树。
 
 ### 5. 保存后抓取 Stage 和到位状态
 
@@ -134,24 +134,23 @@ Save-XrfProbe '16-stage-arrived.txt' @('--window-title', 'POINT MODE', '--detail
 
 ```powershell
 $brukerPid = 15848  # 改成现场实际值
-$py = '.\.venv-local\Scripts\python.exe'
-& $py -m wd_xrf_helper point-action settings --pid $brukerPid
-& $py -m wd_xrf_helper point-action acquire --pid $brukerPid
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action settings --pid $brukerPid
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action acquire --pid $brukerPid
 ```
 
 `point-action acquire --pid $brukerPid --apply` 会执行一次点击并检查循环窗口是否出现。需要把点击接入单点监视时，使用 `watch-point` 加 `--click-acquire`。监视命令会在同一次操作中验证导出目录无旧结果、点击一次、等待本次循环窗口出现并退出。若后续由 `save-point` 创建日期和料号目录，可在另一个 PowerShell 窗口执行保存，或先建好同一个目录供 `watch-point --export-dir` 监视。
 
 ### 按日期和料号保存
 
-循环正常结束后，全选本点的光谱。可手动选中，也可在确认全选未勾选时用 `point-action select-all --pid $brukerPid --apply` 切换一次。打开双向箭头和光谱区 `Save` 可手动操作，或分别通过 `point-action export-arrow` 和 `point-action export-save` 操作。各动作都可先省略 `--apply` 预览。
+循环正常结束后，全选本点的光谱。可手动选中，也可在确认全选未勾选时用 `point-action select-all --pid $brukerPid --apply` 切换一次。打开双向箭头和光谱区 `Save` 可手动操作，或分别通过 `point-action export-arrow` 和 `point-action export-save` 操作。各动作都可先省略 `--apply` 预览。若切到 PowerShell 时双向箭头菜单会自动关闭，执行 `export-save --apply` 后在 4 秒内切回 Bruker 重新展开菜单，工具随后查找菜单。
 
 打开 `SAVE` 或 `SAVE SPECTRUM` 对话框后，用下面命令核对选择和目录。将根目录换成工作站上已存在的目录，料号、谱名和次数换成当次值。
 
 ```powershell
 $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF',
               '--material', 'RB23001', '--spectrum-name', '7973-1', '--count', '3')
-& $py -m wd_xrf_helper point-action save-point @saveArgs
-& $py -m wd_xrf_helper point-action save-point @saveArgs --apply
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action save-point @saveArgs
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action save-point @saveArgs --apply
 ```
 
 按工作站本地日期生成目录。例如 `D:\XRF\261130\RB23001`。文件按固定谱名前缀加组内编号保存，例如 `7973-1 1.spx` 到 `7973-1 3.spx`。程序核对保存窗口列出的名称完整匹配，避免选到上一点的文件。已存在本点文件时停止。实际保存后检查新文件非空、大小和写入时间稳定。
@@ -163,36 +162,41 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF',
 `stage-open` 定位的是现场日志中的设备网格 Stage 行。也可手动打开 `CONFIGURATION STAGE`。在弹窗中先预览 `stage-go`，并传入操作员从设备状态读到的实际 X、步长及现场确认的限制。以下用占位变量，运行前请按现场值赋值。
 
 ```powershell
-& $py -m wd_xrf_helper point-action stage-open --pid $brukerPid
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-open --pid $brukerPid
 $stageArgs = @('--pid', "$brukerPid", '--actual-x', "$actualX", '--step-x', "$stepX",
                '--x-min', "$xMin", '--x-max', "$xMax", '--max-step', "$maxStep")
-& $py -m wd_xrf_helper point-action stage-go @stageArgs
-& $py -m wd_xrf_helper point-action stage-go @stageArgs --apply
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-go @stageArgs
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-go @stageArgs --apply
 ```
 
 执行时核对弹窗原 X 与人工读到的实际 X，按步长算出目标，只写 X，并确认 Y/Z 未变后点击一次 `Go!`。移动后仍由操作员核对主界面的实际到位，再执行下一点。当前动作以单步命令提供，现场先独立验证各步。
 
 ## 两点串联试跑
 
-用这节的一条命令替代下面的单点试跑和单步执行命令。首次在连机工作站用每点 **3 次**短测。用已有现场规程确认夹具和 X 轴路径后，在 POINT MODE 手动将载台定位到首点。首点设置示例为 `Name=7973-1`、`Count=3`、`Number=1`，启用循环采集和自动编号，确认测量条件，关闭设置窗口。开始前检查结果列表的全选框未勾选，导出格式为 `.spx`。
+用这节的一条命令串起两个测点。首次在连机工作站用每点 **3 次**短测。用已有现场规程确认夹具和 X 轴路径后，在 POINT MODE 手动将载台定位到首点。首点设置示例为 `Name=7973-1`、`Count=3`、`Number=1`，启用循环采集和自动编号，确认测量条件，关闭设置窗口。开始前检查结果列表的全选框未勾选，导出格式为 `.spx`。
 
 下面的 PID、目录、料号和坐标都是例子，必须换成实机确认值。根目录须已存在。先运行预览，确认两点的谱名、目标 X 和保存目录，再执行整条命令。
 
 ```powershell
-$py = '.\.venv-local\Scripts\python.exe'
 $brukerPid = 15848
 $twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF', '--material', 'RB23001',
              '--spectrum-base', '7973', '--count', '3', '--actual-x', '118.872',
              '--step-x', '0.500', '--x-min', '118', '--x-max', '120', '--max-step', '0.500')
-& $py -m wd_xrf_helper run-two-points @twoArgs
-& $py -m wd_xrf_helper run-two-points @twoArgs --apply
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs --apply
 ```
 
 1. 启动后按提示切回 Bruker 主窗口。工具点击首点 Acquire，等待循环窗口出现和退出，再全选本点结果、打开保存并核对新写入的光谱。
-2. 首点保存核验通过后，工具打开 Stage，仅修改 X 并执行一次 Go!。**看到提示后，在 Bruker 确认运动已停止、Y/Z 正常，关闭 Stage 弹窗，将主界面显示的实际 X 填回 PowerShell。** 目标与实际值相差超过 0.01 mm 时停止。确认后按提示切回 Bruker。
+2. 首点保存核验通过后，工具打开 Stage，仅修改 X 并执行一次 Go!。**看到提示后，在 Bruker 确认运动已停止、Y/Z 正常，关闭 Stage 弹窗，将主界面显示的实际 X 填回 PowerShell。** 实际值需在目标 ±0.01 mm 内，并且比首点更接近目标，否则停止。确认后按提示切回 Bruker。
 3. 工具打开 Acquire 设置，把谱名改为 `7973-2`、次数保留为 3、Number 重置为 1，确认设置并启动第二点。两点都成功时，目录 `根目录\yyMMdd\料号` 共有 6 条本次光谱。
 
-如果全选范围包含旧光谱、保存窗口不接受多文件绝对路径、同名文件已存在，或窗口布局与探测结果不符，程序会停在当前环节。保留现场结果和日志，使用单步命令核对。若第一点已经保存，重新执行同一批会拦住同名旧文件。尚需在工作站验证两点串联和保存对话框行为。
+首次到现场如果想先验证采集和移动，可用下方执行方式。两点仍由工具启动。每轮结束后按提示在 Bruker 手动导出至计划目录，保存后保持 Bruker 主窗口在前台。工具核验首点写盘后才移动。
+
+```powershell
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs --apply --manual-save
+```
+
+自动保存模式会在选中光谱不完整、对话框拒绝写入或文件名已存在时停止。若第一点已经保存，重新执行同一批会拦住同名文件。自动点击、载台和原生保存行为以现场试跑为准。
 
 ## 单点试跑与自动核对
 
@@ -200,12 +204,17 @@ $twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF', '--material', 'RB
 
 ```powershell
 $brukerPid = 15848  # 改成实机 PID
-$py = '.\.venv-local\Scripts\python.exe'  # 按本机环境修改
 $exportDir = New-Item -ItemType Directory -Force '.\xrf-exports\7973-1'
-& $py -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir.FullName
+.\.venv\Scripts\python.exe -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir.FullName
 ```
 
-1. 显示「监视已就绪」后，在 Bruker 手动点击一次 `Acquire`。工具需要先看到循环窗口出现，再看到它稳定隐藏。
+若要让工具点击 `Acquire`，用下面这条命令替代上面的 `watch-point`。启动后按提示切回 Bruker，工具会点击一次。
+
+```powershell
+.\.venv\Scripts\python.exe -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir.FullName --click-acquire
+```
+
+1. 手动启动模式下，显示「监视已就绪」后，在 Bruker 点击一次 `Acquire`。两种启动模式都需要先看到循环窗口出现，再看到它稳定隐藏。
 2. 显示「循环窗口已退出」后，在 Bruker 确认整组正常结束，并全选本点光谱，通过 `Save` 导出到命令指定的本地目录。
 3. 工具按现场观察到的格式核对 `7973-1 1.spx` 至 `7973-1 3.spx`。文件应当是此次新增、可读、非空且大小与写入时间稳定。命令启动前若已有同点文件，使用新目录。工具核验文件和编号，试点时另用 Bruker 打开导出文件确认内容。
 

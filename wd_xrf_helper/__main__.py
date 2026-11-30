@@ -106,6 +106,8 @@ def main():
     two.add_argument("--cycle-timeout", type=int, default=14400)
     two.add_argument("--save-timeout", type=int, default=120)
     two.add_argument("--apply", action="store_true", help="实际执行两点试跑")
+    two.add_argument("--manual-save", action="store_true",
+                     help="由操作员在 Bruker 导出，工具核验落盘后继续换点")
     add_stage_options(two)
     args = parser.parse_args()
     if args.command == "inspect" and (

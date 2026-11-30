@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wd_xrf_helper.core import WorkflowError
-from wd_xrf_helper.watch_point import SpectrumFiles, monitor_point, wait_stable
+from wd_xrf_helper.watch_point import SpectrumFiles, monitor_point, observe_cycle, wait_stable
 
 
 class FakeClock:
@@ -85,3 +85,21 @@ class WatchPointTest(unittest.TestCase):
                 "wd_xrf_helper.watch_point.wait_stable", side_effect=poll):
             with self.assertRaisesRegex(WorkflowError, "未观察到"):
                 monitor_point(window, SpectrumFiles(folder, "7973-1", 3), 2, 2, 2, Mock())
+
+    def test_automatic_acquire_trigger_is_called_once_before_observation(self):
+        clock = FakeClock()
+        window = Mock()
+
+        def started():
+            window.running.side_effect = lambda: clock.now < 2
+
+        window.running.return_value = False
+        trigger = Mock(side_effect=started)
+
+        def poll(read, seconds, stable):
+            return wait_stable(read, seconds, stable, clock=clock.time, sleep=clock.sleep)
+
+        with patch("wd_xrf_helper.watch_point.wait_stable", side_effect=poll):
+            observe_cycle(window, 3, 5, emit=Mock(), trigger=trigger)
+        trigger.assert_called_once_with()
+        self.assertGreaterEqual(clock.now, 3)

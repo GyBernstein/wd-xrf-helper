@@ -9,7 +9,7 @@ import time
 from .actions import EXPORT, SAVE, STAGE, OperatorWindow, calculate_stage_target, export_directory, move_stage, save_spectra
 from .core import WorkflowError, decimal
 from .preset import SETTINGS_CLASS, fill_fields, locate_fields
-from .watch_point import SpectrumFiles, observe_cycle, validate_point_options, wait_stable
+from .watch_point import SpectrumFiles, await_export, observe_cycle, validate_point_options, wait_stable
 
 
 @dataclass(frozen=True)
@@ -51,11 +51,18 @@ def focus_bruker():
 
 
 def acquire_and_save(window, args, name, directory):
-    SpectrumFiles(directory, name, args.count).verify_empty()
+    files = SpectrumFiles(directory, name, args.count)
+    files.verify_empty()
     print(f"开始测点 {name}（{args.count} 次）。", flush=True)
     observe_cycle(window, 15, args.cycle_timeout, trigger=lambda: window.click(window.main, "acquire"))
     if wait_stable(lambda: window.gui.IsWindowEnabled(window.main), 8, 0.5) is None:
         raise WorkflowError("采集窗口退出后主窗口未恢复，请核对是否有中断或弹窗")
+
+    if args.manual_save:
+        await_export(window, files, args.save_timeout)
+        if wait_stable(lambda: window.gui.IsWindowEnabled(window.main), 8, 0.5) is None:
+            raise WorkflowError("文件已写盘。请确认 Bruker 保存窗口退出后再换点")
+        return
 
     # Selection is a toggle in this Bruker build. Verify the actual filenames
     # in the Save dialog before the native Save button can be clicked.
@@ -95,8 +102,9 @@ def execute_two(window, args, plan, confirm=input):
         readback = decimal(confirm(f"请输入到位后的实际 X（目标 {plan.target_x:.3f} mm）：").strip())
     except EOFError as exc:
         raise WorkflowError("没有收到实际到位确认；第一点已保存") from exc
-    if abs(readback - plan.target_x) > decimal("0.01"):
-        raise WorkflowError("实际 X 与第二点目标偏差超过 0.01 mm；第一点已保存")
+    target_error = abs(readback - plan.target_x)
+    if target_error > decimal("0.01") or target_error >= abs(readback - decimal(args.actual_x)):
+        raise WorkflowError("实际 X 偏差过大或无法区分首点与第二点；第一点已保存")
     focus_bruker()
     prepare_second_settings(window, plan.names[1], args.count)
     acquire_and_save(window, args, plan.names[1], plan.directory)
@@ -110,5 +118,7 @@ def run_two_points(args):
     if not args.apply:
         print("预览完成。按现场规程确认初始设置后，加 --apply 开始。")
         return
-    print("请确认首点已配置为计划谱名和次数、Number=1、循环及自动编号已启用，且光谱全选未勾选。")
+    print("请确认首点已配置为计划谱名和次数、Number=1，且循环和自动编号已启用。")
+    if not args.manual_save:
+        print("请确认光谱全选框未勾选。")
     execute_two(OperatorWindow(args.pid), args, plan)

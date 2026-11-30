@@ -206,7 +206,7 @@ def save_spectra(window, root, args, *, directory=None):
     if directory.exists():
         SpectrumFiles(directory, args.spectrum_name, args.count).verify_empty()
     kind = unique(window.children(root, "TFlatComboBox.UnicodeClass"), "保存文件格式")
-    if "(*.spx)" not in window.gui.GetWindowText(kind).casefold():
+    if "(*.spx)" not in window.wrap(kind).window_text().casefold():
         raise WorkflowError("请先在 Bruker 选择 .spx 光谱格式")
     field = window.edit(unique(window.children(root, "TFlatEdit.UnicodeClass"), "保存文件名"))
     expected = {f"{args.spectrum_name} {i}.spx".casefold() for i in range(1, args.count + 1)}
@@ -245,6 +245,13 @@ def operate(args):
         "save-point": (SAVE, ("SAVE", "SAVE SPECTRUM")),
         "export-save": (EXPORT, ()),
     }.get(action, (None, ()))
+    if args.apply:
+        print("请在 4 秒内切回 Bruker，并打开该动作需要的窗口。", flush=True)
+        time.sleep(4)
+        if window.running():
+            raise WorkflowError("循环采集已开始，未执行单步动作")
+    # The export popup can disappear when PowerShell takes focus. For an
+    # applied action, get a fresh handle after the operator reopens it.
     root = window.popup(popup_class, titles) if popup_class else window.main
     if not root:
         raise WorkflowError("请先在 Bruker 打开本动作需要的窗口")
@@ -252,13 +259,6 @@ def operate(args):
     print(f"{action} 匹配日志布局，点击位置 {point}。", flush=True)
     if action == "select-all":
         print("该控件为切换按钮；请先确认全选当前未勾选。", flush=True)
-    if args.apply:
-        print("请在 4 秒内切回该 Bruker 窗口。", flush=True)
-        time.sleep(4)
-        if popup_class and window.popup(popup_class, titles) != root:
-            raise WorkflowError("目标对话框已变化，请重新预览")
-        if not popup_class and window.snapshot()[0] != root:
-            raise WorkflowError("POINT MODE 主窗口已变化")
     if action == "stage-go":
         move_stage(window, root, args)
     elif action == "save-point":

@@ -143,6 +143,10 @@ def observe_cycle(window, start_timeout, cycle_timeout, emit=print, *, trigger=N
 def monitor_point(window, files, start_timeout, cycle_timeout, save_timeout, emit=print, *, trigger=None):
     files.verify_empty()
     observe_cycle(window, start_timeout, cycle_timeout, emit, trigger=trigger)
+    await_export(window, files, save_timeout, emit)
+
+
+def await_export(window, files, save_timeout, emit=print):
     emit(f"循环窗口已退出。请在 Bruker 核对结果并导出本点全部 .spx 到 {files.directory}", flush=True)
 
     def read_export():

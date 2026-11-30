@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wd_xrf_helper.core import WorkflowError
-from wd_xrf_helper.run_two import execute_two, plan_two_points
+from wd_xrf_helper.run_two import acquire_and_save, execute_two, plan_two_points
 
 
 class TwoPointTest(unittest.TestCase):
@@ -15,7 +15,7 @@ class TwoPointTest(unittest.TestCase):
         self.args = Namespace(pid=42, output_root=Path(root.name), material="RB23001",
                               spectrum_base="7973", first_number=1, count=3, cycle_timeout=60,
                               save_timeout=60, actual_x="118.872", step_x="0.5", x_min="118",
-                              x_max="120", max_step="0.5", apply=True)
+                              x_max="120", max_step="0.5", apply=True, manual_save=False)
         self.plan = plan_two_points(self.args)
         self.window = Mock()
         self.window.running.return_value = False
@@ -62,3 +62,27 @@ class TwoPointTest(unittest.TestCase):
         (self.plan.directory / "7973-2 1.spx").write_bytes(b"old")
         with self.assertRaisesRegex(WorkflowError, "已有"):
             plan_two_points(self.args)
+
+    def test_old_x_is_not_confirmation_for_a_small_step(self):
+        self.args.step_x = "0.005"
+        self.plan = plan_two_points(self.args)
+        self.sequence.operator_input.return_value = self.args.actual_x
+        with self.assertRaisesRegex(WorkflowError, "无法区分"):
+            self.execute()
+        self.sequence.acquire_and_save.assert_called_once()
+        self.sequence.settings.assert_not_called()
+
+    @patch("builtins.print")
+    def test_manual_save_does_not_click_selection_or_the_save_dialog(self, _):
+        self.args.manual_save = True
+        self.plan.directory.mkdir(parents=True)
+        self.window.gui.IsWindowEnabled.return_value = True
+        with (
+            patch("wd_xrf_helper.run_two.observe_cycle", side_effect=lambda *_, trigger: trigger()),
+            patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read()),
+            patch("wd_xrf_helper.run_two.await_export") as verify_export,
+        ):
+            acquire_and_save(self.window, self.args, "7973-1", self.plan.directory)
+        self.window.click.assert_called_once_with(self.window.main, "acquire")
+        self.assertEqual(self.plan.directory, verify_export.call_args.args[1].directory)
+        self.assertEqual(3, len(verify_export.call_args.args[1].expected))

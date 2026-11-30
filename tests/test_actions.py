@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wd_xrf_helper.actions import (
-    ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory, move_stage, save_spectra, selected_names,
+    ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory, move_stage, operate, save_spectra, selected_names,
 )
 from wd_xrf_helper.core import WorkflowError
 
@@ -78,7 +78,8 @@ class PointActionsTest(unittest.TestCase):
             expected = export_directory(folder, "RB23001")
             window = Mock()
             window.popup.return_value = None
-            window.gui.GetWindowText.return_value = "Bruker Nano spectra (*.spx)"
+            window.gui.GetWindowText.return_value = ""
+            window.wrap.return_value.window_text.return_value = "Bruker Nano spectra (*.spx)"
             window.children.side_effect = ([12], [13])
             field = window.edit.return_value
             paths = " ".join(f'"{expected / name}"' for name in names)
@@ -95,3 +96,21 @@ class PointActionsTest(unittest.TestCase):
                 save_spectra(window, 4, args)
             field.set_edit_text.assert_called_once_with(paths)
             window.click.assert_called_once_with(4, "save-confirm")
+
+    @patch("builtins.print")
+    def test_applied_export_finds_popup_after_switching_back(self, _):
+        window = Mock()
+        window.running.return_value = False
+        window.locate.return_value = (1, (20, 20))
+        order = Mock()
+        order.attach_mock(window.popup, "popup")
+        order.attach_mock(window.click, "click")
+        with (
+            patch("wd_xrf_helper.actions.OperatorWindow", return_value=window),
+            patch("wd_xrf_helper.actions.time.sleep", order.switch),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()),
+        ):
+            window.popup.side_effect = [11, 12]
+            operate(SimpleNamespace(pid=123, action="export-save", apply=True))
+        self.assertEqual(["switch", "popup", "click", "popup"], [call[0] for call in order.mock_calls])
+        window.click.assert_called_once_with(11, "export-save")
