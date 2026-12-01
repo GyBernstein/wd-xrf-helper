@@ -2,7 +2,7 @@
 
 Bruker M4 TORNADO Point Mode 的 Windows 值守辅助工具。默认每点 100 次，由 Bruker 的 Cyclic acquisition 执行。工具管理每个点的设置确认、定位、光谱命名、保存核验及恢复。同一批次的末点也必须核验并提交。
 
-当前版本支持离线模拟、Windows 只读控件探测、采集参数预填和现场人工确认流程。已开放现场单步预览和执行，覆盖 Acquire、Stage X 定位及按日期和料号保存。实机验证前使用短测，移动后由操作员核对实际到位。
+当前版本支持离线模拟、Windows 只读控件探测、采集参数预填和现场人工确认流程。已开放现场单步预览和执行，覆盖 Acquire、结果行全选、Stage X 定位和保存。实机验证前使用短测，移动后由操作员核对实际到位。
 
 ## 运行
 
@@ -91,11 +91,11 @@ Save-XrfProbe '06-cyclic-finished.txt' $cyclicProbe
 
 ### 4. 抓取全选和保存
 
-按表中的顺序操作。每条命令输出后，再手动点击刚抓取的目标。保存时核对当前点的三条独立 `.spx` 已写入目标目录。
+按表中的顺序操作。先点一条光谱记录，再按 `Ctrl+A` 选中结果行。保存时核对当前点的三条独立 `.spx` 已写入目标目录。
 
 | 界面状态 | 悬停目标与输出文件 |
 |---|---|
-| 整组结束，光谱列表可用 | 全选 → `07-select-all.txt` |
+| 整组结束，光谱列表可用 | 结果列表任意一条记录 → `07-select-all.txt` |
 | 本点结果已全选 | 双向箭头 → `08-export-arrow.txt` |
 | 导出菜单已展开 | 光谱区的 `Save` → `09-export-save.txt` |
 | `SAVE SPECTRUM` 对话框已打开 | 保存确认按钮 → `11-save-confirm.txt` |
@@ -142,61 +142,52 @@ $brukerPid = 15848  # 改成现场实际值
 
 ### 按日期和料号保存
 
-循环正常结束后，全选本点的光谱。可手动选中，也可在确认全选未勾选时用 `point-action select-all --pid $brukerPid --apply` 切换一次。打开双向箭头和光谱区 `Save` 可手动操作，或分别通过 `point-action export-arrow` 和 `point-action export-save` 操作。各动作都可先省略 `--apply` 预览。若切到 PowerShell 时双向箭头菜单会自动关闭，执行 `export-save --apply` 后在 4 秒内切回 Bruker 重新展开菜单，工具随后查找菜单。
+循环正常结束后，点结果列表的一条光谱记录，再按 `Ctrl+A` 全选本点。也可以用 `point-action select-all --pid $brukerPid --apply` 执行这两个动作。打开双向箭头和光谱区 `Save` 可手动操作，或分别通过 `point-action export-arrow` 和 `point-action export-save` 操作。各动作都可先省略 `--apply` 预览。若切到 PowerShell 时双向箭头菜单会自动关闭，执行 `export-save --apply` 后在 4 秒内切回 Bruker 重新展开菜单，工具随后查找菜单。
 
 打开 `SAVE` 或 `SAVE SPECTRUM` 对话框后，用下面命令核对选择和目录。将根目录换成工作站上已存在的目录，料号、谱名和次数换成当次值。
 
 ```powershell
-$saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF',
+$saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-output',
               '--material', 'RB23001', '--spectrum-name', '7973-1', '--count', '3')
 .\.venv\Scripts\python.exe -m wd_xrf_helper point-action save-point @saveArgs
 .\.venv\Scripts\python.exe -m wd_xrf_helper point-action save-point @saveArgs --apply
 ```
 
-按工作站本地日期生成目录。例如 `D:\XRF\261130\RB23001`。文件按固定谱名前缀加组内编号保存，例如 `7973-1 1.spx` 到 `7973-1 3.spx`。程序核对保存窗口列出的名称完整匹配，避免选到上一点的文件。已存在本点文件时停止。实际保存后检查新文件非空、大小和写入时间稳定。
+`--flat-output` 直接保存到示例中的 `D:\DATA\POINT\1`。省略时按工作站本地日期及料号生成子目录。文件按固定谱名前缀加组内编号保存，例如 `7973-1 1.spx` 到 `7973-1 3.spx`。程序核对保存窗口列出的名称完整匹配。若不匹配，日志会列出预期数量、实际选中数量和缺少的文件名。已存在本点文件时停止。实际保存后检查新文件非空、大小和写入时间稳定。
 
 先用 3 个文件试验此版 Bruker 是否接受多个带绝对路径的文件名。若对话框不接受、路径读回截断或出现新弹窗，现场检查原生窗口和输出目录。可手动在原生对话框导航到生成的目录再保存。已有文件要先核对，避免覆盖或重复点击。
 
 ### 保存核验通过后换点
 
-`stage-open` 定位的是现场日志中的设备网格 Stage 行。也可手动打开 `CONFIGURATION STAGE`。在弹窗中先预览 `stage-go`，并传入操作员从设备状态读到的实际 X、步长及现场确认的限制。以下用占位变量，运行前请按现场值赋值。
+`stage-open` 定位的是现场日志中的设备网格 Stage 行。也可手动打开 `CONFIGURATION STAGE`。首点文件核验通过后，先在 Bruker 清空结果列表，再换点。请将示例中的当前 X、步长及上下限替换成当次确认的现场值。
 
 ```powershell
-.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-open --pid $brukerPid
-$stageArgs = @('--pid', "$brukerPid", '--actual-x', "$actualX", '--step-x', "$stepX",
-               '--x-min', "$xMin", '--x-max', "$xMax", '--max-step', "$maxStep")
-.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-go @stageArgs
-.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-go @stageArgs --apply
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-open --pid $brukerPid --apply
+.\.venv\Scripts\python.exe -m wd_xrf_helper point-action stage-go --pid $brukerPid --actual-x 180.829 --step-x 5 --x-min 180 --x-max 200 --max-step 5
 ```
 
-执行时核对弹窗原 X 与人工读到的实际 X，按步长算出目标，只写 X，并确认 Y/Z 未变后点击一次 `Go!`。移动后仍由操作员核对主界面的实际到位，再执行下一点。当前动作以单步命令提供，现场先独立验证各步。
+预览正确后，在 `stage-go` 那条命令后加 `--apply`。工具只写 X 并点一次 `Go!`，随后在主界面确认实际到位。如果用 `$stageArgs` 参数数组，应先给所有变量赋值，再生成数组。
 
 ## 两点串联试跑
 
-用这节的一条命令串起两个测点。首次在连机工作站用每点 **3 次**短测。用已有现场规程确认夹具和 X 轴路径后，在 POINT MODE 手动将载台定位到首点。首点设置示例为 `Name=7973-1`、`Count=3`、`Number=1`，启用循环采集和自动编号，确认测量条件，关闭设置窗口。开始前检查结果列表的全选框未勾选，导出格式为 `.spx`。
+首点按现场规程定位。启动前确认 Bruker 的循环模式和自动编号已启用，关闭设置及保存弹窗。若光谱列表已有数据，先保存需要保留的结果，再点右侧红色 × 清空。工具会分别设置两个点的 `Name`、`Count` 和 `Number=1`，以命令中的 `--count` 为准。
 
-下面的 PID、目录、料号和坐标都是例子，必须换成实机确认值。根目录须已存在。先运行预览，确认两点的谱名、目标 X 和保存目录，再执行整条命令。
+以下参数为示例。PID、实测 X、步长和上下限按工作站实际情况填写。`--flat-output` 直接写入已存在的 `D:\DATA\POINT\1`。示例用 `--first-number 3` 生成 `7973-3` 和 `7973-4`，用于避开试跑已有的 `7973-1` 文件。如果这些名称也已存在，请选用新的点号。
 
 ```powershell
 $brukerPid = 15848
-$twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF', '--material', 'RB23001',
-             '--spectrum-base', '7973', '--count', '3', '--actual-x', '118.872',
-             '--step-x', '0.500', '--x-min', '118', '--x-max', '120', '--max-step', '0.500')
+$twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-output',
+             '--material', 'RB23001', '--spectrum-base', '7973', '--first-number', '3', '--count', '3',
+             '--actual-x', '180.829', '--step-x', '5', '--x-min', '180', '--x-max', '200', '--max-step', '5')
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs --apply
 ```
 
-1. 启动后按提示切回 Bruker 主窗口。工具点击首点 Acquire，等待循环窗口出现和退出，再全选本点结果、打开保存并核对新写入的光谱。
-2. 首点保存核验通过后，工具打开 Stage，仅修改 X 并执行一次 Go!。**看到提示后，在 Bruker 确认运动已停止、Y/Z 正常，关闭 Stage 弹窗，将主界面显示的实际 X 填回 PowerShell。** 实际值需在目标 ±0.01 mm 内，并且比首点更接近目标，否则停止。确认后按提示切回 Bruker。
-3. 工具打开 Acquire 设置，把谱名改为 `7973-2`、次数保留为 3、Number 重置为 1，确认设置并启动第二点。两点都成功时，目录 `根目录\yyMMdd\料号` 共有 6 条本次光谱。
+1. 程序自动确认首点的采集设置，点击 Acquire 并等待整组结束，再点击一条结果、按 `Ctrl+A`、打开保存对话框并校验本点谱名。
+2. 工具确认首点文件可读、谱名匹配且有通道数据后，才尝试点击结果列表右侧的红色 ×。若无法确认列表已清空，按提示人工核对或清空，输入 `CLEAR` 后才移动。文件核验失败时保留结果并停止。
+3. 工具只移动 X。操作员确认载台停止和 Y/Z 正常，关闭 Stage 弹窗并输入主界面实际 X。通过校验后，程序再设置第二点、采集、保存并核验。第二点结果保留在列表中供检查。
 
-首次到现场如果想先验证采集和移动，可用下方执行方式。两点仍由工具启动。每轮结束后按提示在 Bruker 手动导出至计划目录，保存后保持 Bruker 主窗口在前台。工具核验首点写盘后才移动。
-
-```powershell
-.\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs --apply --manual-save
-```
-
-自动保存模式会在选中光谱不完整、对话框拒绝写入或文件名已存在时停止。若第一点已经保存，重新执行同一批会拦住同名文件。自动点击、载台和原生保存行为以现场试跑为准。
+若现场只需手动清空，可执行 `run-two-points @twoArgs --apply --manual-clear`。若多文件完整路径仍被保存窗口拒绝，试跑时可改用 `run-two-points @twoArgs --apply --manual-save`。每点结束后，在 Bruker 手动用 `Ctrl+A` 选中并保存到计划目录。首点落盘验证通过后按提示清空，并输入 `CLEAR`。如果本点文件已经保存且有重复提示，先核对已有文件，避免覆盖。
 
 ## 单点试跑与自动核对
 
@@ -204,19 +195,19 @@ $twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\XRF', '--material', 'RB
 
 ```powershell
 $brukerPid = 15848  # 改成实机 PID
-$exportDir = New-Item -ItemType Directory -Force '.\xrf-exports\7973-1'
-.\.venv\Scripts\python.exe -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir.FullName
+$exportDir = 'D:\DATA\POINT\1'
+.\.venv\Scripts\python.exe -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir
 ```
 
 若要让工具点击 `Acquire`，用下面这条命令替代上面的 `watch-point`。启动后按提示切回 Bruker，工具会点击一次。
 
 ```powershell
-.\.venv\Scripts\python.exe -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir.FullName --click-acquire
+.\.venv\Scripts\python.exe -m wd_xrf_helper watch-point --pid $brukerPid --spectrum-name 7973-1 --count 3 --export-dir $exportDir --click-acquire
 ```
 
 1. 手动启动模式下，显示「监视已就绪」后，在 Bruker 点击一次 `Acquire`。两种启动模式都需要先看到循环窗口出现，再看到它稳定隐藏。
-2. 显示「循环窗口已退出」后，在 Bruker 确认整组正常结束，并全选本点光谱，通过 `Save` 导出到命令指定的本地目录。
-3. 工具按现场观察到的格式核对 `7973-1 1.spx` 至 `7973-1 3.spx`。文件应当是此次新增、可读、非空且大小与写入时间稳定。命令启动前若已有同点文件，使用新目录。工具核验文件和编号，试点时另用 Bruker 打开导出文件确认内容。
+2. 显示「循环窗口已退出」后，在 Bruker 确认整组正常结束，点中一条结果再按 `Ctrl+A`，通过 `Save` 导出到命令指定的本地目录。
+3. 工具按现场观察到的格式核对 `7973-1 1.spx` 至 `7973-1 3.spx`。文件应当是此次新增、可读、非空且大小与写入时间稳定。命令启动前若已有同点文件，使用新点号或新目录。出现「核验通过」后，本点已经保存，无需再点一次 `Save`。工具核验文件和编号，试点时另用 Bruker 打开导出文件确认内容。
 
 三个超时可通过 `--start-timeout`、`--cycle-timeout`、`--save-timeout` 设置，默认分别为 90 秒、4 小时和 10 分钟。`Ctrl+C` 只取消监视。保存确认后仍由操作员核对载台到位并启动下一点。这个命令独立运行，桌面批次状态需要按原流程提交。
 

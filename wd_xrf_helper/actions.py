@@ -1,10 +1,12 @@
 """Supervised, one-shot Point Mode actions using the measured Win32 layout."""
 
+import ctypes
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 import re
 import time
+import xml.etree.ElementTree as ET
 
 from .core import WorkflowError, decimal, identifier
 from .preset import SETTINGS_CLASS, unique
@@ -14,6 +16,8 @@ from .watch_point import PointModeWindow, SpectrumFiles, validate_point_options,
 STAGE = "TStageControlSettingsForm.UnicodeClass"
 SAVE = "TRTOpenSaveDialog.UnicodeClass"
 EXPORT = "TSpectrumExportImportMenuForm.UnicodeClass"
+RESULT_GRID = ("TRTMultiGrid.UnicodeClass", "TScrollGridFrame", "TPanel",
+               "TPanel", "TPanel", "TSpectrumMeasureFrame")
 
 
 @dataclass(frozen=True)
@@ -32,8 +36,6 @@ ANCHORS = {
     "stage-open": Anchor(("TRTMultiGrid.UnicodeClass", "TPanel", "THardwareMeasureFrame"),
                          (157, 71), (2535, 2543), (81, 81)),
     "stage-go": Anchor(("TPanel", "TPanel", "TPanel", STAGE), (357, 317), (440, 440), (525, 525)),
-    "select-all": Anchor(("TPanel", "TPanel", "TPanel", "TPanel", "TSpectrumMeasureFrame"),
-                         (16, 11), (1351, 1359), (20, 20)),
     "export-arrow": Anchor(("TPanel", "TSpectrumMeasureFrame"), (9, 54), (45, 45), (823, 855)),
     "export-save": Anchor(("TPanel", EXPORT), (41, 103), (185, 185), (583, 583)),
     "save-confirm": Anchor(("TPanel", "TPanel", "TPanel", "TPanel", SAVE),
@@ -55,11 +57,17 @@ def anchor_point(anchor, rect):
 class OperatorWindow(PointModeWindow):
     def __init__(self, pid):
         # Initialize DPI handling the same way as the original Win32 probe.
-        from pywinauto import mouse
+        from pywinauto import keyboard, mouse, win32functions, win32structures
         from pywinauto.controls.hwndwrapper import HwndWrapper
         from pywinauto.controls.win32_controls import EditWrapper
 
+        self.keyboard = keyboard
         self.mouse = mouse
+        self.win32functions = win32functions
+        self.win32structures = win32structures
+        self.get_pixel = ctypes.WinDLL("gdi32").GetPixel
+        self.get_pixel.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        self.get_pixel.restype = ctypes.c_uint
         self.edit = EditWrapper
         self.wrap = HwndWrapper
         super().__init__(pid)
@@ -117,11 +125,72 @@ class OperatorWindow(PointModeWindow):
         if (foreground != root and not owned_menu) or not self.gui.IsWindowEnabled(root):
             raise WorkflowError("目标 Bruker 窗口不在前台或当前禁用")
 
+    def result_grid(self, root):
+        grids = [handle for handle in self.children(root, RESULT_GRID[0])
+                 if self.match_lineage(handle, RESULT_GRID)]
+        if not grids:
+            return None
+        return unique(grids, "光谱结果列表")
+
+    def result_row(self, root):
+        grid = self.result_grid(root)
+        if not grid:
+            raise WorkflowError("找不到可见的光谱列表，请先完成本点采集")
+        left, top, right, bottom = self.gui.GetWindowRect(grid)
+        if right - left < 420 or bottom - top < 18:
+            raise WorkflowError("光谱结果列表范围与现场布局不一致")
+        # First data row, away from the editable name and per-row checkbox.
+        return grid, (left + 390, top + 10)
+
+    def has_focus(self, handle):
+        info = self.win32structures.GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not self.win32functions.GetGUIThreadInfo(self.thread_id, ctypes.byref(info)):
+            raise WorkflowError("无法读取结果列表的键盘焦点")
+        return info.hwndFocus == handle
+
+    def select_results(self, root):
+        grid, point = self.result_row(root)
+        self.click_at(root, grid, point)
+        if wait_stable(lambda: self.has_focus(grid), 3, 0) is None:
+            raise WorkflowError("光谱列表未取得焦点，请手动选中一条结果后按 Ctrl+A")
+        self.check_foreground(root)
+        if not self.has_focus(grid):
+            raise WorkflowError("结果列表焦点已变化，未发送 Ctrl+A")
+        self.keyboard.send_keys("^a")
+        time.sleep(0.3)
+        if not self.has_focus(grid):
+            raise WorkflowError("全选后光谱列表焦点发生变化，请核对选中结果")
+
+    def clear_results(self, root):
+        self.check_foreground(root)
+        grid = self.result_grid(root)
+        if not grid:
+            return
+        panel, _ = self.locate(root, "export-arrow")
+        _, top, right, _ = self.gui.GetWindowRect(grid)
+        panel_left, panel_top, panel_right, panel_bottom = self.gui.GetWindowRect(panel)
+        if not (0 <= panel_left - right <= 10 and panel_top <= top + 4
+                and top + 15 < panel_bottom and panel_right - panel_left == 45):
+            raise WorkflowError("红色 × 所在区域与现场布局不一致")
+        dc = self.gui.GetDC(0)
+        try:
+            point = find_red_cross(lambda x, y: self.get_pixel(int(dc), x, y),
+                                   panel_left + 22, top + 10)
+        finally:
+            self.gui.ReleaseDC(0, dc)
+        if point is None:
+            raise WorkflowError("未唯一识别到结果列表右侧的红色 ×")
+        self.click_at(root, panel, point)
+
     def click(self, root, action):
+        handle, point = self.locate(root, action)
+        self.click_at(root, handle, point)
+
+    def click_at(self, root, handle, point):
         if self.running():
             raise WorkflowError("循环采集窗口仍可见，未执行点击")
         self.check_foreground(root)
-        handle, point = self.locate(root, action)
         # A point in a custom-drawn button should resolve to the exact probed container.
         if self.gui.WindowFromPoint(point) != handle:
             raise WorkflowError("点击位置与日志中的容器不匹配，或已被其他窗口遮挡")
@@ -139,6 +208,25 @@ class OperatorWindow(PointModeWindow):
         if len({box[0] for box in boxes}) != 1 or any(a[3] > b[1] for a, b in zip(boxes, boxes[1:])):
             raise WorkflowError("载台 X/Y/Z 布局与日志不一致")
         return [self.edit(handle) for handle in fields]
+
+
+def find_red_cross(pixel, guess_x, guess_y):
+    def red(value):
+        return value != 0xFFFFFFFF and (value & 255) > 175 and (
+            (value >> 8) & 255) < 110 and ((value >> 16) & 255) < 110
+
+    diagonal = ((0, 0), (-4, -4), (4, -4), (-4, 4), (4, 4))
+    off_diagonal = ((0, -4), (0, 4), (-4, 0), (4, 0))
+    hits = []
+    for y in range(guess_y - 4, guess_y + 5):
+        for x in range(guess_x - 12, guess_x + 13):
+            if (all(red(pixel(x + dx, y + dy)) for dx, dy in diagonal)
+                    and not any(red(pixel(x + dx, y + dy)) for dx, dy in off_diagonal)):
+                hits.append((x, y))
+    if not hits or max(x for x, _ in hits) - min(x for x, _ in hits) > 3 or (
+            max(y for _, y in hits) - min(y for _, y in hits) > 3):
+        return None
+    return hits[len(hits) // 2]
 
 
 def calculate_stage_target(current, step, minimum, maximum, max_step):
@@ -182,6 +270,31 @@ def export_directory(prefix, material, today=None):
     return root / stamp / identifier(material)
 
 
+def planned_export_directory(args):
+    if not args.flat_output:
+        return export_directory(args.output_root, args.material)
+    root = Path(args.output_root).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise WorkflowError("保存目录必须是现有目录")
+    return root
+
+
+def verify_saved_spectra(directory, name, count):
+    files = SpectrumFiles(directory, name, count)
+    files_found = files.current_files()
+    if files_found.keys() != files.expected:
+        raise WorkflowError("首点文件不完整，不能清空结果")
+    for path in files_found.values():
+        try:
+            root = ET.parse(path).getroot()
+        except (ET.ParseError, OSError) as exc:
+            raise WorkflowError(f"{path.name} 无法读成 SPX，保留结果列表") from exc
+        data = root.find("./ClassInstance[@Type='TRTSpectrum']")
+        if (root.tag != "TRTSpectrum" or data is None or data.get("Name", "").casefold() != path.stem.casefold()
+                or not (data.findtext("Channels") or "").strip()):
+            raise WorkflowError(f"{path.name} 的谱名或通道数据不符，保留结果列表")
+
+
 def selected_names(text, expected):
     value = text.strip()
     if value.startswith('"'):
@@ -191,14 +304,17 @@ def selected_names(text, expected):
     else:
         names = [value]
     if len(names) != len(expected) or {item.casefold() for item in names} != expected:
-        raise WorkflowError("当前选中光谱与本点完整编号不一致，请检查全选范围")
+        sample = ", ".join(names[:6])[:240] or "空"
+        missing = ", ".join(sorted(expected - {item.casefold() for item in names})[:5])
+        raise WorkflowError(f"保存已停止。预期 {len(expected)} 条，选中 {sum(bool(n) for n in names)} 条"
+                            f"（示例：{sample}）。缺少：{missing or '无'}。请检查 Ctrl+A 和采集次数")
     return names
 
 
 def save_spectra(window, root, args, *, directory=None):
     validate_point_options(args.pid, args.spectrum_name, args.count, args.save_timeout)
     if directory is None:
-        directory = export_directory(args.output_root, args.material)
+        directory = planned_export_directory(args)
     if not directory.is_relative_to(Path(args.output_root).expanduser().resolve(strict=True)):
         raise WorkflowError("目标目录不在指定保存前缀内")
     if directory.resolve() != directory:
@@ -210,7 +326,8 @@ def save_spectra(window, root, args, *, directory=None):
         raise WorkflowError("请先在 Bruker 选择 .spx 光谱格式")
     field = window.edit(unique(window.children(root, "TFlatEdit.UnicodeClass"), "保存文件名"))
     expected = {f"{args.spectrum_name} {i}.spx".casefold() for i in range(1, args.count + 1)}
-    names = selected_names(field.window_text(), expected)
+    original_names = field.window_text().strip()
+    names = selected_names(original_names, expected)
     print(f"保存目录：{directory}；文件 {len(names)} 个，首个：{names[0]}")
     if not args.apply:
         return
@@ -218,7 +335,11 @@ def save_spectra(window, root, args, *, directory=None):
     directory.mkdir(parents=True, exist_ok=True)
     files = SpectrumFiles(directory, args.spectrum_name, args.count)
     files.verify_empty()
-    paths = str(directory / names[0]) if len(names) == 1 else " ".join(f'"{directory / name}"' for name in names)
+    if len(names) == 1:
+        paths = str(directory / names[0])
+    else:
+        # Keep the separators used by this version of Bruker's multi-file field.
+        paths = re.sub(r'"([^"]+)"', lambda match: f'"{directory / match[1]}"', original_names)
     field.set_edit_text(paths)
     if field.window_text().strip() != paths:
         raise WorkflowError("保存路径未完整写入，可能超过对话框容量，未点击保存")
@@ -255,10 +376,14 @@ def operate(args):
     root = window.popup(popup_class, titles) if popup_class else window.main
     if not root:
         raise WorkflowError("请先在 Bruker 打开本动作需要的窗口")
+    if action == "select-all":
+        _, point = window.result_row(root)
+        print(f"结果首行位置 {point}。执行时先选中该行，再发送 Ctrl+A。")
+        if args.apply:
+            window.select_results(root)
+        return
     point = window.locate(root, "save-confirm" if action == "save-point" else action)[1]
     print(f"{action} 匹配日志布局，点击位置 {point}。", flush=True)
-    if action == "select-all":
-        print("该控件为切换按钮；请先确认全选当前未勾选。", flush=True)
     if action == "stage-go":
         move_stage(window, root, args)
     elif action == "save-point":

@@ -6,7 +6,10 @@ from decimal import Decimal
 from pathlib import Path
 import time
 
-from .actions import EXPORT, SAVE, STAGE, OperatorWindow, calculate_stage_target, export_directory, move_stage, save_spectra
+from .actions import (
+    EXPORT, SAVE, STAGE, OperatorWindow, calculate_stage_target, move_stage,
+    planned_export_directory, save_spectra, verify_saved_spectra,
+)
 from .core import WorkflowError, decimal
 from .preset import SETTINGS_CLASS, fill_fields, locate_fields
 from .watch_point import SpectrumFiles, await_export, observe_cycle, validate_point_options, wait_stable
@@ -26,7 +29,7 @@ def plan_two_points(args):
     for name in names:
         validate_point_options(args.pid, name, args.count, args.cycle_timeout, args.save_timeout)
     _, target = calculate_stage_target(args.actual_x, args.step_x, args.x_min, args.x_max, args.max_step)
-    directory = export_directory(args.output_root, args.material)
+    directory = planned_export_directory(args)
     if directory.resolve() != directory:
         raise WorkflowError("日期或料号目录通过链接重定向，请选择普通目录")
     if directory.exists():
@@ -64,16 +67,15 @@ def acquire_and_save(window, args, name, directory):
             raise WorkflowError("文件已写盘。请确认 Bruker 保存窗口退出后再换点")
         return
 
-    # Selection is a toggle in this Bruker build. Verify the actual filenames
-    # in the Save dialog before the native Save button can be clicked.
-    window.click(window.main, "select-all")
+    # Use the row selection confirmed on site: click a result, then Ctrl+A.
+    window.select_results(window.main)
     menu = open_popup(window, window.main, "export-arrow", EXPORT)
     dialog = open_popup(window, menu, "export-save", SAVE, ("SAVE", "SAVE SPECTRUM"))
     options = Namespace(**(vars(args) | {"spectrum_name": name}))
     save_spectra(window, dialog, options, directory=directory)
 
 
-def prepare_second_settings(window, name, count):
+def prepare_settings(window, name, count):
     dialog = open_popup(window, window.main, "settings", SETTINGS_CLASS)
     controls = locate_fields(window.wrap(dialog))
     fields = {label: window.edit(control.handle) for label, control in controls.items()}
@@ -85,6 +87,27 @@ def prepare_second_settings(window, name, count):
         raise WorkflowError("配置确认后未恢复 POINT MODE，请核对本次设置")
 
 
+def clear_between_points(window, args, plan, confirm):
+    verify_saved_spectra(plan.directory, plan.names[0], args.count)
+    if not args.manual_save and not args.manual_clear:
+        try:
+            window.clear_results(window.main)
+            if wait_stable(lambda: not window.result_grid(window.main)
+                           and window.gui.IsWindowEnabled(window.main), 3, 0.5):
+                print("首点光谱列表已清空，准备换点。", flush=True)
+                return
+        except WorkflowError as exc:
+            print(f"自动清空未确认：{exc}", flush=True)
+    print("首点光谱已核验。请在 Bruker 核对结果区，必要时选中首点结果后点击红色 × 清空。", flush=True)
+    try:
+        if confirm("确认列表为空后输入 CLEAR，其他输入停止：").strip().upper() != "CLEAR":
+            raise WorkflowError("仍待确认结果列表已清空，载台保持原位")
+    except EOFError as exc:
+        raise WorkflowError("仍待确认结果列表已清空，载台保持原位") from exc
+    focus_bruker()
+    window.check_foreground(window.main)
+
+
 def execute_two(window, args, plan, confirm=input):
     for action in ("acquire", "settings", "stage-open"):
         window.locate(window.main, action)
@@ -92,7 +115,9 @@ def execute_two(window, args, plan, confirm=input):
         raise WorkflowError("请等当前循环结束，再开始两点试跑")
     plan.directory.mkdir(parents=True, exist_ok=True)
     focus_bruker()
+    prepare_settings(window, plan.names[0], args.count)
     acquire_and_save(window, args, plan.names[0], plan.directory)
+    clear_between_points(window, args, plan, confirm)
     print(f"第一点 {plan.names[0]} 已保存并核验，准备换点。", flush=True)
     stage = open_popup(window, window.main, "stage-open", STAGE, ("CONFIGURATION STAGE",))
     move_stage(window, stage, args)
@@ -106,8 +131,9 @@ def execute_two(window, args, plan, confirm=input):
     if target_error > decimal("0.01") or target_error >= abs(readback - decimal(args.actual_x)):
         raise WorkflowError("实际 X 偏差过大或无法区分首点与第二点；第一点已保存")
     focus_bruker()
-    prepare_second_settings(window, plan.names[1], args.count)
+    prepare_settings(window, plan.names[1], args.count)
     acquire_and_save(window, args, plan.names[1], plan.directory)
+    verify_saved_spectra(plan.directory, plan.names[1], args.count)
     print(f"两点均已保存并核验，结果目录：{plan.directory}", flush=True)
 
 
@@ -118,7 +144,6 @@ def run_two_points(args):
     if not args.apply:
         print("预览完成。按现场规程确认初始设置后，加 --apply 开始。")
         return
-    print("请确认首点已配置为计划谱名和次数、Number=1，且循环和自动编号已启用。")
-    if not args.manual_save:
-        print("请确认光谱全选框未勾选。")
+    print("请确认 Bruker 已启用循环和自动编号，首点已到位，采集结果区已清空。"
+          "程序会按预览设置两点的谱名、次数和 Number=1。")
     execute_two(OperatorWindow(args.pid), args, plan)

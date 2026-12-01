@@ -92,6 +92,7 @@ def main():
             add_stage_options(action)
         if name == "save-point":
             action.add_argument("--output-root", required=True, type=Path)
+            action.add_argument("--flat-output", action="store_true", help="直接保存到 --output-root")
             action.add_argument("--material", required=True)
             action.add_argument("--spectrum-name", required=True)
             action.add_argument("--count", required=True, type=int)
@@ -99,6 +100,7 @@ def main():
     two = commands.add_parser("run-two-points", help="从已配置首点开始，执行一次两点试跑")
     two.add_argument("--pid", required=True, type=int)
     two.add_argument("--output-root", required=True, type=Path)
+    two.add_argument("--flat-output", action="store_true", help="直接保存到 --output-root")
     two.add_argument("--material", required=True)
     two.add_argument("--spectrum-base", required=True, help="谱名前缀，例如 7973")
     two.add_argument("--first-number", type=int, default=1, help="起始点号（默认 1）")
@@ -107,7 +109,9 @@ def main():
     two.add_argument("--save-timeout", type=int, default=120)
     two.add_argument("--apply", action="store_true", help="实际执行两点试跑")
     two.add_argument("--manual-save", action="store_true",
-                     help="由操作员在 Bruker 导出，工具核验落盘后继续换点")
+                     help="由操作员在 Bruker 导出并清空结果，工具核验落盘后继续换点")
+    two.add_argument("--manual-clear", action="store_true",
+                     help="首点保存验证后，由操作员手动清空结果列表")
     add_stage_options(two)
     args = parser.parse_args()
     if args.command == "inspect" and (

@@ -6,7 +6,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wd_xrf_helper.actions import (
-    ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory, move_stage, operate, save_spectra, selected_names,
+    ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory,
+    find_red_cross, move_stage, operate, planned_export_directory, save_spectra,
+    selected_names, verify_saved_spectra,
 )
 from wd_xrf_helper.core import WorkflowError
 
@@ -22,6 +24,7 @@ class PointActionsTest(unittest.TestCase):
         window = Mock()
         window.running.return_value = False
         window.locate.return_value = (1, (845, 496))
+        window.click_at.side_effect = lambda root, handle, point: OperatorWindow.click_at(window, root, handle, point)
         window.gui.WindowFromPoint.return_value = 2
         with self.assertRaisesRegex(WorkflowError, "遮挡"):
             OperatorWindow.click(window, 4, "acquire")
@@ -82,10 +85,10 @@ class PointActionsTest(unittest.TestCase):
             window.wrap.return_value.window_text.return_value = "Bruker Nano spectra (*.spx)"
             window.children.side_effect = ([12], [13])
             field = window.edit.return_value
-            paths = " ".join(f'"{expected / name}"' for name in names)
+            paths = "".join(f'"{expected / name}"' for name in names)
             field.window_text.side_effect = ('"7973-1 1.spx""7973-1 2.spx"', paths)
             args = SimpleNamespace(pid=123, output_root=folder, material="RB23001", spectrum_name="7973-1",
-                                   count=2, save_timeout=5, apply=True)
+                                   count=2, save_timeout=5, apply=True, flat_output=False)
 
             def click(*_):
                 for name in names:
@@ -114,3 +117,43 @@ class PointActionsTest(unittest.TestCase):
             operate(SimpleNamespace(pid=123, action="export-save", apply=True))
         self.assertEqual(["switch", "popup", "click", "popup"], [call[0] for call in order.mock_calls])
         window.click.assert_called_once_with(11, "export-save")
+
+    def test_ctrl_a_only_after_a_result_row_has_focus(self):
+        window = Mock()
+        window.result_row.return_value = (31, (400, 10))
+        with (
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()),
+            patch("wd_xrf_helper.actions.time.sleep"),
+        ):
+            window.has_focus.return_value = None
+            with self.assertRaisesRegex(WorkflowError, "未取得焦点"):
+                OperatorWindow.select_results(window, 4)
+            window.keyboard.send_keys.assert_not_called()
+            window.has_focus.return_value = True
+            OperatorWindow.select_results(window, 4)
+        window.click_at.assert_called_with(4, 31, (400, 10))
+        window.keyboard.send_keys.assert_called_once_with("^a")
+
+    def test_red_x_detector_rejects_a_red_square(self):
+        x, y = 35, 100
+
+        def red_cross(cx, cy):
+            dx, dy = abs(cx - x), abs(cy - y)
+            return 255 if max(dx, dy) <= 5 and abs(dx - dy) <= 1 else 0
+
+        self.assertEqual((x, y), find_red_cross(red_cross, x + 6, y))
+        self.assertIsNone(find_red_cross(lambda *_: 255, x, y))
+
+    def test_direct_directory_keeps_existing_files_and_requires_valid_spx_for_clear(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            args = SimpleNamespace(output_root=root, flat_output=True, material="RB23001")
+            self.assertEqual(root, planned_export_directory(args))
+            spx = root / "7973-1 1.spx"
+            spx.write_text("not an SPX", encoding="utf-8")
+            with self.assertRaisesRegex(WorkflowError, "SPX"):
+                verify_saved_spectra(root, "7973-1", 1)
+            spx.write_text('<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="7973-1 1">'
+                           '<Channels>1,2,3</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
+            verify_saved_spectra(root, "7973-1", 1)
+            self.assertTrue(spx.exists())
