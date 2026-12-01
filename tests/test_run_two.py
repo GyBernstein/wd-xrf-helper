@@ -3,10 +3,11 @@ from decimal import Decimal
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from wd_xrf_helper.core import WorkflowError
-from wd_xrf_helper.run_two import acquire_and_save, clear_between_points, execute_scan, plan_scan
+from wd_xrf_helper.run_two import acquire_and_save, clear_between_points, execute_scan, plan_scan, prepare_settings
+from wd_xrf_helper.watch_point import spectrum_filenames
 
 
 class TwoPointTest(unittest.TestCase):
@@ -146,3 +147,34 @@ class TwoPointTest(unittest.TestCase):
                          [call.args[2] for call in self.sequence.acquire_and_save.call_args_list])
         self.assertEqual(["7973-1", "7973-2", "7973-3"],
                          [call.args[3] for call in self.sequence.clear.call_args_list])
+
+    def test_point_number_and_cycle_number_are_separate_for_both_modes(self):
+        self.args.x_max = "122"
+        for distance, last_name in ((None, "7973-2"), ("1.5", "7973-4")):
+            with self.subTest(distance=distance):
+                plan = plan_scan(self.args, distance)
+                self.assertEqual("7973-1", plan.name_at(0))
+                self.assertEqual(last_name, plan.name_at(plan.moves))
+                self.assertEqual((f"{last_name} 1.spx", f"{last_name} 2.spx", f"{last_name} 3.spx"),
+                                 spectrum_filenames(last_name, self.args.count))
+
+    @patch("builtins.print")
+    def test_committed_number_must_still_be_one_before_acquisition(self, _):
+        fields = {label: Mock() for label in ("Name", "Count", "Number")}
+        numbers = fields["Number"]
+        numbers.window_text.return_value = "4"
+        fields["Name"].window_text.return_value = "7973-2"
+        fields["Count"].window_text.return_value = "3"
+        handles = {label: Mock() for label in fields}
+        by_handle = {control.handle: fields[label] for label, control in handles.items()}
+        self.window.edit.side_effect = by_handle.__getitem__
+        with (
+            patch("wd_xrf_helper.run_two.open_popup", side_effect=(21, 22)),
+            patch("wd_xrf_helper.run_two.locate_fields", return_value=handles),
+            patch("wd_xrf_helper.run_two.fill_fields") as fill,
+            patch("wd_xrf_helper.run_two.wait_stable", return_value=True),
+        ):
+            with self.assertRaisesRegex(WorkflowError, "Number.*预期.*1.*4"):
+                prepare_settings(self.window, "7973-2", 3)
+        fill.assert_called_once()
+        self.assertEqual([call(21, "settings-ok")], self.window.click.call_args_list)

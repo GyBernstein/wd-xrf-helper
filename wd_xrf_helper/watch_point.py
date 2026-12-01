@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from .core import WorkflowError
-from .preset import MAIN_CLASS, unique
+from .preset import FIRST_CYCLE_NUMBER, MAIN_CLASS, unique
 
 
 CYCLIC_CLASS = "TCyclicMeasurementForm.UnicodeClass"
@@ -62,13 +62,17 @@ class PointModeWindow:
         return cycling
 
 
+def spectrum_filenames(point_name, count):
+    return tuple(f"{point_name} {cycle}.spx" for cycle in range(FIRST_CYCLE_NUMBER, FIRST_CYCLE_NUMBER + count))
+
+
 class SpectrumFiles:
     def __init__(self, directory, name, count):
         self.directory = Path(directory).resolve(strict=True)
         if not self.directory.is_dir():
             raise WorkflowError("导出路径必须是现有目录")
         self.pattern = re.compile(rf"{re.escape(name)} [0-9]+\.spx", re.IGNORECASE | re.ASCII)
-        self.expected = {f"{name} {number}.spx".casefold() for number in range(1, count + 1)}
+        self.expected = {filename.casefold() for filename in spectrum_filenames(name, count)}
         self.missing = self.expected.copy()
 
     def current_files(self):

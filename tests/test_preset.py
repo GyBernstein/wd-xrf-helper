@@ -49,3 +49,10 @@ class PresetTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "前台"):
             fill_fields(fields, "7973-2", 3, True, 12, lambda: 13)
         fields["Name"].set_edit_text.assert_not_called()
+
+    @patch("builtins.print")
+    def test_each_point_resets_cycle_number_even_if_already_displaying_one(self, _):
+        fields = {"Name": field("7973-1"), "Count": field("3"), "Number": field("1")}
+        fill_fields(fields, "7973-2", 3, True, 12, lambda: 12)
+        fields["Name"].set_edit_text.assert_called_once_with("7973-2")
+        fields["Number"].set_edit_text.assert_called_once_with("1")

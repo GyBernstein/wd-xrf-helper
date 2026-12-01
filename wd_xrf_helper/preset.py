@@ -12,6 +12,7 @@ SETTINGS_CLASS = "TSpectrumCancelModeForm.UnicodeClass"
 MAIN_CLASS = "TMainClientForm.UnicodeClass"
 NAME_CLASS = "TFlatEdit.UnicodeClass"
 INTEGER_CLASS = "TFlatSpinEditInteger.UnicodeClass"
+FIRST_CYCLE_NUMBER = 1
 
 
 def preset(pid, name, count, apply):
@@ -61,8 +62,21 @@ def locate_fields(dialog):
     return {"Name": name, "Count": count, "Number": number, "Pause": pause}
 
 
+def point_settings(name, count):
+    return {"Name": name, "Count": str(count), "Number": str(FIRST_CYCLE_NUMBER)}
+
+
+def verify_fields(fields, name, count):
+    for label, expected in point_settings(name, count).items():
+        control = fields[label]
+        actual = control.window_text()
+        if not control.is_visible() or not control.is_enabled() or actual != expected:
+            raise WorkflowError(f"采集设置 {label} 未通过校验：预期 {expected!r}，读回 {actual!r}。"
+                                "请核对循环采集和自动编号")
+
+
 def fill_fields(fields, name, count, apply, dialog_handle, foreground, *, report_manual_confirmation=True):
-    planned = {"Name": name, "Count": str(count), "Number": "1"}
+    planned = point_settings(name, count)
     for label, control in fields.items():
         if label in planned and not control.is_enabled():
             raise WorkflowError(f"{label} 不可用，请核对循环采集开关和自动编号")
@@ -75,11 +89,9 @@ def fill_fields(fields, name, count, apply, dialog_handle, foreground, *, report
         control = fields[label]
         if foreground() != dialog_handle or not control.is_visible() or not control.is_enabled():
             raise WorkflowError("采集设置窗口已离开前台或控件不可用，请人工核对当前值")
-        if control.window_text() != value:
+        if label == "Number" or control.window_text() != value:
             control.set_edit_text(value)
-    for label, value in planned.items():
-        if fields[label].window_text() != value:
-            raise WorkflowError(f"{label} 写入后读回不匹配，请人工核对设置")
+    verify_fields(fields, name, count)
     if report_manual_confirmation:
         print("三个输入框读回一致。请在 Bruker 核对开关和数值，再手动点击 OK。")
     else:

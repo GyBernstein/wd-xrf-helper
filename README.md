@@ -168,6 +168,17 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 预览正确后，在 `stage-go` 那条命令后加 `--apply`。工具只写 X 并点一次 `Go!`，随后在主界面确认实际到位。如果用 `$stageArgs` 参数数组，应先给所有变量赋值，再生成数组。
 
+## 两种自动测量的光谱命名
+
+`run-two-points` 和 `run-scan` 使用相同的点号和点内编号。`--spectrum-base` 输入基名，例如 `7973`。`--first-number` 是起始测点号，默认 `1`。`--count` 是每个点的循环次数。
+
+| 测点 | 采集设置 | 本点输出（每点采 3 次） |
+|---|---|---|
+| 第 1 点 | Spectrum Name `7973-1`，Number `1` | `7973-1 1.spx`、`7973-1 2.spx`、`7973-1 3.spx` |
+| 第 2 点 | Spectrum Name `7973-2`，Number `1` | `7973-2 1.spx`、`7973-2 2.spx`、`7973-2 3.spx` |
+
+每点启动 Acquire 前，工具写入 Spectrum Name、Count，并将 Number 重置为 `1`。确认设置后重新打开窗口核对这三项，核对通过后才启动采集。请在试跑前启用 Bruker 的循环采集和自动编号。保存要求本点的独立文件从 `1` 到 `Count` 完整匹配，少一个、多一个或混入其他点的文件都会停止。测到下一点时 Spectrum Name 的点号加 `1`。
+
 ## 按总距离测量
 
 操作员在 Bruker 的 POINT MODE 手动将载台定位到首点，读取实际 X。用 `--actual-x` 记录首点坐标，用 `--step-x` 指定每步移动量，用 `--distance-mm` 指定首点到终点的总距离。程序从当前位置测首点。每点保存并核验后，才清空已保存结果并移动到下一计划坐标。最后一点保存完成就停。

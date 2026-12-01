@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from .core import WorkflowError, decimal, identifier
 from .preset import SETTINGS_CLASS, unique
-from .watch_point import PointModeWindow, SpectrumFiles, validate_point_options, wait_stable
+from .watch_point import PointModeWindow, SpectrumFiles, spectrum_filenames, validate_point_options, wait_stable
 
 
 STAGE = "TStageControlSettingsForm.UnicodeClass"
@@ -288,7 +288,7 @@ def verify_saved_spectra(directory, name, count):
     files = SpectrumFiles(directory, name, count)
     files_found = files.current_files()
     if files_found.keys() != files.expected:
-        raise WorkflowError("首点文件不完整，不能清空结果")
+        raise WorkflowError(f"测点 {name} 的文件不完整，保留结果列表")
     for path in files_found.values():
         try:
             root = ET.parse(path).getroot()
@@ -330,7 +330,7 @@ def save_spectra(window, root, args, *, directory=None):
     if "(*.spx)" not in window.wrap(kind).window_text().casefold():
         raise WorkflowError("请先在 Bruker 选择 .spx 光谱格式")
     field = window.edit(unique(window.children(root, "TFlatEdit.UnicodeClass"), "保存文件名"))
-    expected = {f"{args.spectrum_name} {i}.spx".casefold() for i in range(1, args.count + 1)}
+    expected = {name.casefold() for name in spectrum_filenames(args.spectrum_name, args.count)}
     original_names = field.window_text().strip()
     names = selected_names(original_names, expected)
     print(f"保存目录：{directory}；文件 {len(names)} 个，首个：{names[0]}")

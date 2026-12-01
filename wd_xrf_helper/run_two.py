@@ -12,8 +12,10 @@ from .actions import (
     planned_export_directory, save_spectra, verify_saved_spectra,
 )
 from .core import WorkflowError, decimal
-from .preset import SETTINGS_CLASS, fill_fields, locate_fields
-from .watch_point import SpectrumFiles, await_export, observe_cycle, validate_point_options, wait_stable
+from .preset import SETTINGS_CLASS, fill_fields, locate_fields, verify_fields
+from .watch_point import (
+    SpectrumFiles, await_export, observe_cycle, spectrum_filenames, validate_point_options, wait_stable,
+)
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,8 @@ def focus_bruker():
 def acquire_and_save(window, args, name, directory):
     files = SpectrumFiles(directory, name, args.count)
     files.verify_empty()
-    print(f"开始测点 {name}（{args.count} 次）。", flush=True)
+    filenames = spectrum_filenames(name, args.count)
+    print(f"开始测点 {name}（{args.count} 次）。期望文件：{filenames[0]} 到 {filenames[-1]}。", flush=True)
     observe_cycle(window, 15, args.cycle_timeout, trigger=lambda: window.click(window.main, "acquire"))
     if wait_stable(lambda: window.gui.IsWindowEnabled(window.main), 8, 0.5) is None:
         raise WorkflowError("采集窗口退出后主窗口未恢复，请核对是否有中断或弹窗")
@@ -104,15 +107,20 @@ def acquire_and_save(window, args, name, directory):
 
 
 def prepare_settings(window, name, count):
-    dialog = open_popup(window, window.main, "settings", SETTINGS_CLASS)
-    controls = locate_fields(window.wrap(dialog))
-    fields = {label: window.edit(control.handle) for label, control in controls.items()}
-    fill_fields(fields, name, count, True, dialog, window.gui.GetForegroundWindow,
-                report_manual_confirmation=False)
-    window.click(dialog, "settings-ok")
-    if wait_stable(lambda: not window.popup(SETTINGS_CLASS) and window.gui.IsWindowEnabled(window.main),
-                   8, 0.5) is None:
-        raise WorkflowError("配置确认后未恢复 POINT MODE，请核对本次设置")
+    for write in (True, False):
+        dialog = open_popup(window, window.main, "settings", SETTINGS_CLASS)
+        controls = locate_fields(window.wrap(dialog))
+        fields = {label: window.edit(control.handle) for label, control in controls.items()}
+        if write:
+            fill_fields(fields, name, count, True, dialog, window.gui.GetForegroundWindow,
+                        report_manual_confirmation=False)
+        else:
+            # Reopen after OK to check what Bruker committed, not just the edit buffer.
+            verify_fields(fields, name, count)
+        window.click(dialog, "settings-ok")
+        if wait_stable(lambda: not window.popup(SETTINGS_CLASS) and window.gui.IsWindowEnabled(window.main),
+                       8, 0.5) is None:
+            raise WorkflowError("配置确认后未恢复 POINT MODE，请核对本次设置")
 
 
 def clear_between_points(window, args, directory, name, confirm):
