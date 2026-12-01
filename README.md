@@ -168,6 +168,26 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 预览正确后，在 `stage-go` 那条命令后加 `--apply`。工具只写 X 并点一次 `Go!`，随后在主界面确认实际到位。如果用 `$stageArgs` 参数数组，应先给所有变量赋值，再生成数组。
 
+## 按总距离测量
+
+操作员在 Bruker 的 POINT MODE 手动将载台定位到首点，读取实际 X。用 `--actual-x` 记录首点坐标，用 `--step-x` 指定每步移动量，用 `--distance-mm` 指定首点到终点的总距离。程序从当前位置测首点。每点保存并核验后，才清空已保存结果并移动到下一计划坐标。最后一点保存完成就停。
+
+例如首点 X=180.829 mm，步长 5 mm，总距离 15 mm，计划坐标依次为 180.829、185.829、190.829、195.829 mm。共移动 3 次，采集 4 个点。`--count` 指定每个点的采集次数，现场可先用 3 次短测。总距离必须是绝对步长的整数倍，且终点必须在现场确认的 X 范围内。步长为负时向 X 减小方向走，总距离保持正数。
+
+先按下面命令预览。PID、X 范围、单次步长上限和全部示例数值请按现场填写，起始点号应避开已有文件。
+
+```powershell
+$brukerPid = 15848
+$scanArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-output',
+              '--material', 'RB23001', '--spectrum-base', '7973', '--first-number', '3', '--count', '3',
+              '--actual-x', '180.829', '--step-x', '5', '--distance-mm', '15',
+              '--x-min', '180', '--x-max', '200', '--max-step', '5')
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs --apply
+```
+
+预览会显示起终点、移动次数、测点数和保存目录。执行后每次移动仍由操作员输入主界面的实际 X 确认到位。这个读数仅用于核验，后续计划坐标始终从首点 X 和步数计算。若无法自动确认结果列表已清空，按提示核对后输入 `CLEAR`。`--manual-save` 和 `--manual-clear` 可用于现场试跑。
+
 ## 两点串联试跑
 
 首点按现场规程定位。启动前确认 Bruker 的循环模式和自动编号已启用，关闭设置及保存弹窗。若光谱列表已有数据，先保存需要保留的结果，再点右侧红色 × 清空。工具会分别设置两个点的 `Name`、`Count` 和 `Number=1`，以命令中的 `--count` 为准。

@@ -1,11 +1,12 @@
 from argparse import Namespace
+from decimal import Decimal
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from wd_xrf_helper.core import WorkflowError
-from wd_xrf_helper.run_two import acquire_and_save, clear_between_points, execute_two, plan_two_points
+from wd_xrf_helper.run_two import acquire_and_save, clear_between_points, execute_scan, plan_scan
 
 
 class TwoPointTest(unittest.TestCase):
@@ -16,7 +17,7 @@ class TwoPointTest(unittest.TestCase):
                               spectrum_base="7973", first_number=1, count=3, cycle_timeout=60,
                               save_timeout=60, actual_x="118.872", step_x="0.5", x_min="118",
                               x_max="120", max_step="0.5", apply=True, manual_save=False, manual_clear=False, flat_output=False)
-        self.plan = plan_two_points(self.args)
+        self.plan = plan_scan(self.args)
         self.window = Mock()
         self.window.running.return_value = False
         self.sequence = Mock()
@@ -33,7 +34,7 @@ class TwoPointTest(unittest.TestCase):
             patch("wd_xrf_helper.run_two.clear_between_points", self.sequence.clear),
             patch("wd_xrf_helper.run_two.verify_saved_spectra"),
         ):
-            execute_two(self.window, self.args, self.plan, self.sequence.operator_input)
+            execute_scan(self.window, self.args, self.plan, self.sequence.operator_input)
 
     def test_saves_before_moving_and_prepares_the_second_point(self):
         self.execute()
@@ -64,11 +65,11 @@ class TwoPointTest(unittest.TestCase):
         self.plan.directory.mkdir(parents=True)
         (self.plan.directory / "7973-2 1.spx").write_bytes(b"old")
         with self.assertRaisesRegex(WorkflowError, "已有"):
-            plan_two_points(self.args)
+            plan_scan(self.args)
 
     def test_old_x_is_not_confirmation_for_a_small_step(self):
         self.args.step_x = "0.005"
-        self.plan = plan_two_points(self.args)
+        self.plan = plan_scan(self.args)
         self.sequence.operator_input.return_value = self.args.actual_x
         with self.assertRaisesRegex(WorkflowError, "无法区分"):
             self.execute()
@@ -100,5 +101,48 @@ class TwoPointTest(unittest.TestCase):
     def test_incomplete_files_block_clearing(self):
         self.plan.directory.mkdir(parents=True)
         with self.assertRaisesRegex(WorkflowError, "文件不完整"):
-            clear_between_points(self.window, self.args, self.plan, self.sequence.operator_input)
+            clear_between_points(self.window, self.args, self.plan.directory, "7973-1",
+                                 self.sequence.operator_input)
         self.window.clear_results.assert_not_called()
+
+    def test_distance_plans_start_and_endpoint_and_can_move_backwards(self):
+        self.args.x_min = "117"
+        self.args.step_x = "-0.5"
+        plan = plan_scan(self.args, "1.5")
+        self.assertEqual(3, plan.moves)
+        self.assertEqual(["7973-1", "7973-2", "7973-3", "7973-4"],
+                         [plan.name_at(index) for index in range(plan.moves + 1)])
+        self.assertEqual(Decimal("118.872"), plan.x_at(0))
+        self.assertEqual(Decimal("117.372"), plan.x_at(3))
+
+    def test_rejects_partial_step_and_out_of_range_endpoint(self):
+        with self.assertRaisesRegex(WorkflowError, "整数倍"):
+            plan_scan(self.args, "0.7")
+        with self.assertRaisesRegex(WorkflowError, "终点"):
+            plan_scan(self.args, "1.5")
+        with self.assertRaisesRegex(WorkflowError, "大于零"):
+            plan_scan(self.args, "0")
+
+    def test_scan_conflict_checks_all_points_and_ignores_other_names(self):
+        self.plan.directory.mkdir(parents=True)
+        (self.plan.directory / "7973-30 1.spx").touch()
+        plan_scan(self.args, "1.0")
+        (self.plan.directory / "7973-3 1.SPX").touch()
+        with self.assertRaisesRegex(WorkflowError, "7973-3"):
+            plan_scan(self.args, "1.0")
+
+    def test_scan_does_not_accumulate_display_rounding_or_move_past_endpoint(self):
+        self.args.x_max = "122"
+        self.plan = plan_scan(self.args, "1.5")
+        self.sequence.operator_input.side_effect = ["119.37", "119.87", "120.37"]
+        self.execute()
+        self.assertEqual(3, self.sequence.move.call_count)
+        moves = self.sequence.move.call_args_list
+        self.assertEqual([Decimal("118.872"), Decimal("119.372"), Decimal("119.872")],
+                         [call.args[2].actual_x for call in moves])
+        self.assertEqual([Decimal("118.872"), Decimal("119.37"), Decimal("119.87")],
+                         [call.kwargs["verified_x"] for call in moves])
+        self.assertEqual(["7973-1", "7973-2", "7973-3", "7973-4"],
+                         [call.args[2] for call in self.sequence.acquire_and_save.call_args_list])
+        self.assertEqual(["7973-1", "7973-2", "7973-3"],
+                         [call.args[3] for call in self.sequence.clear.call_args_list])

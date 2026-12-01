@@ -241,15 +241,20 @@ def calculate_stage_target(current, step, minimum, maximum, max_step):
     return start, target
 
 
-def move_stage(window, root, args):
+def move_stage(window, root, args, *, verified_x=None):
     start, target = calculate_stage_target(args.actual_x, args.step_x, args.x_min, args.x_max, args.max_step)
     fields = window.stage_fields(root)
     initial = tuple(field.window_text().strip() for field in fields)
     for readback in initial:
         decimal(readback)
-    if abs(decimal(initial[0]) - start) > decimal("0.01"):
+    displayed_x = decimal(initial[0])
+    current_x = start if verified_x is None else verified_x
+    if abs(displayed_x - current_x) > decimal("0.01"):
         raise WorkflowError("弹窗 X 与人工核对的当前实际 X 相差超过 0.01 mm")
-    print(f"载台 X：当前 {start} mm，计划 {target:.3f} mm；Y/Z = {initial[1]} / {initial[2]} mm。")
+    if (not decimal(args.x_min) <= displayed_x <= decimal(args.x_max)
+            or abs(target - displayed_x) > decimal(args.max_step)):
+        raise WorkflowError("按载台当前值计算的移动超出 X 范围或单次步长上限")
+    print(f"载台 X：当前 {displayed_x} mm，计划 {target:.3f} mm，Y/Z = {initial[1]} / {initial[2]} mm。")
     if not args.apply:
         return
     window.check_foreground(root)

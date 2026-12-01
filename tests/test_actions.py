@@ -10,7 +10,7 @@ from wd_xrf_helper.actions import (
     find_red_cross, move_stage, operate, planned_export_directory, save_spectra,
     selected_names, verify_saved_spectra,
 )
-from wd_xrf_helper.core import WorkflowError
+from wd_xrf_helper.core import WorkflowError, decimal
 
 
 class PointActionsTest(unittest.TestCase):
@@ -157,3 +157,16 @@ class PointActionsTest(unittest.TestCase):
                            '<Channels>1,2,3</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
             verify_saved_spectra(root, "7973-1", 1)
             self.assertTrue(spx.exists())
+
+    @patch("builtins.print")
+    def test_planned_target_stays_fixed_when_verified_x_is_rounded(self, _):
+        window = Mock()
+        x, y, z = window.stage_fields.return_value = [Mock(), Mock(), Mock()]
+        x.window_text.side_effect = ("119.370", "119.872")
+        y.window_text.return_value = "79.344"
+        z.window_text.return_value = "112.509"
+        args = SimpleNamespace(actual_x="119.372", step_x="0.5", x_min="118",
+                               x_max="120", max_step="0.510", apply=True)
+        move_stage(window, 4, args, verified_x=decimal("119.37"))
+        x.set_edit_text.assert_called_once_with("119.872")
+        window.click.assert_called_once_with(4, "stage-go")

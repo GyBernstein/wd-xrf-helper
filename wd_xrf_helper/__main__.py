@@ -11,7 +11,7 @@ from .actions import operate
 from .core import Workflow, WorkflowError, load_batch
 from .probe import inspect
 from .preset import preset
-from .run_two import run_two_points
+from .run_two import run_scan
 from .simulation import simulate_point
 from .watch_point import watch_point
 
@@ -50,6 +50,23 @@ def add_stage_options(parser):
     parser.add_argument("--x-max", required=True, help="现场确认的 X 上限 (mm)")
     parser.add_argument("--max-step", required=True, help="现场确认的单次 X 最大绝对步长 (mm)")
 
+
+def add_scan_options(scan):
+    scan.add_argument("--pid", required=True, type=int)
+    scan.add_argument("--output-root", required=True, type=Path)
+    scan.add_argument("--flat-output", action="store_true", help="直接保存到 --output-root")
+    scan.add_argument("--material", required=True)
+    scan.add_argument("--spectrum-base", required=True, help="谱名前缀，例如 7973")
+    scan.add_argument("--first-number", type=int, default=1, help="起始点号（默认 1）")
+    scan.add_argument("--count", type=int, default=3, help="每点循环次数（默认 3）")
+    scan.add_argument("--cycle-timeout", type=int, default=14400)
+    scan.add_argument("--save-timeout", type=int, default=120)
+    scan.add_argument("--apply", action="store_true", help="实际执行测量")
+    scan.add_argument("--manual-save", action="store_true",
+                     help="由操作员在 Bruker 导出并清空结果，工具核验落盘后继续换点")
+    scan.add_argument("--manual-clear", action="store_true",
+                     help="每点保存验证后，由操作员手动清空结果列表")
+    add_stage_options(scan)
 
 def main():
     parser = argparse.ArgumentParser(description="Bruker Point Mode 辅助工具")
@@ -97,22 +114,10 @@ def main():
             action.add_argument("--spectrum-name", required=True)
             action.add_argument("--count", required=True, type=int)
             action.add_argument("--save-timeout", type=int, default=120)
-    two = commands.add_parser("run-two-points", help="从已配置首点开始，执行一次两点试跑")
-    two.add_argument("--pid", required=True, type=int)
-    two.add_argument("--output-root", required=True, type=Path)
-    two.add_argument("--flat-output", action="store_true", help="直接保存到 --output-root")
-    two.add_argument("--material", required=True)
-    two.add_argument("--spectrum-base", required=True, help="谱名前缀，例如 7973")
-    two.add_argument("--first-number", type=int, default=1, help="起始点号（默认 1）")
-    two.add_argument("--count", type=int, default=3, help="每点循环次数（默认 3）")
-    two.add_argument("--cycle-timeout", type=int, default=14400)
-    two.add_argument("--save-timeout", type=int, default=120)
-    two.add_argument("--apply", action="store_true", help="实际执行两点试跑")
-    two.add_argument("--manual-save", action="store_true",
-                     help="由操作员在 Bruker 导出并清空结果，工具核验落盘后继续换点")
-    two.add_argument("--manual-clear", action="store_true",
-                     help="首点保存验证后，由操作员手动清空结果列表")
-    add_stage_options(two)
+    add_scan_options(commands.add_parser("run-two-points", help="只测首点和移动一步后的第二点"))
+    scan = commands.add_parser("run-scan", help="从人工定位的首点按固定 X 步长测到指定总距离")
+    add_scan_options(scan)
+    scan.add_argument("--distance-mm", required=True, help="首点到终点的正距离 (mm)")
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
@@ -123,9 +128,9 @@ def main():
     ):
         probe.error("--at-cursor 只支持 win32，且不能同时按标题或类名过滤")
     try:
-        if args.command == "run-two-points":
+        if args.command in ("run-two-points", "run-scan"):
             with instance_lock():
-                run_two_points(args)
+                run_scan(args, getattr(args, "distance_mm", None))
             return 0
         if args.command == "point-action":
             if args.pid <= 0 or (args.action == "save-point" and args.save_timeout <= 0):
