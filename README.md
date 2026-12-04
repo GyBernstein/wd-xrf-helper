@@ -177,7 +177,7 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 | 第 1 点 | Spectrum Name `7973-1`，Number `1` | `7973-1 1.spx`、`7973-1 2.spx`、`7973-1 3.spx` |
 | 第 2 点 | Spectrum Name `7973-2`，Number `1` | `7973-2 1.spx`、`7973-2 2.spx`、`7973-2 3.spx` |
 
-每点启动 Acquire 前，工具写入 Spectrum Name、Count，并将 Number 重置为 `1`。点击 OK 后重新打开窗口核对这三项。请在试跑前启用 Bruker 的循环采集和自动编号。保存要求本点的独立文件从 `1` 到 `Count` 完整匹配。测到下一点时 Spectrum Name 的点号加 `1`。
+每点启动 Acquire 前，工具通过键盘写入 Spectrum Name、Count，并重新键入 Number `1`。它用 Tab 提交编辑，再点 OK，重新打开设置核对这三项。请在试跑前启用 Bruker 的循环采集和自动编号。自动保存默认要求本点的独立文件从 `1` 到 `Count` 完整匹配。测到下一点时 Spectrum Name 的点号加 `1`。
 
 ## 两种自动测量的人工接管
 
@@ -185,11 +185,14 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 | 卡住的步骤 | 在 Bruker 的操作 | 回到 PowerShell 后 |
 | --- | --- | --- |
-| 采集设置或 OK | 核对循环采集和自动编号已开启。按提示设定 `Name`、`Count` 和 `Number=1`，点 OK。重新打开核对，再点 OK。 | 输入 `CONTINUE`。 |
+| 采集设置或 OK | 核对循环采集和自动编号已开启。按提示设定 `Name`、`Count`，键入 `Number=1` 后按 Tab，再点 OK。重新打开核对，再点 OK。 | 输入 `CONTINUE`。 |
 | Acquire 或等待整组结束 | 先看采集是否已经开始。确认本点从未开始时，手动点一次 Acquire。整组结束后核对本点全部光谱。 | 输入 `CONTINUE`。 |
-| 选中结果或保存 | 点一条结果后按 `Ctrl+A`，用双向箭头菜单的 Save 导出到程序提示的目录。若已有部分文件，仅补导缺失的光谱。关闭保存弹窗。 | 输入 `CONTINUE`。程序会检查文件是否齐全、稳定、谱名匹配且有通道数据。 |
+| 选中结果或打开保存窗口 | 点一条结果，按 `Ctrl+A`。在双向箭头菜单的 **Spectrum** 分组里点第一个 **Save…**，停在保存窗口。 | 输入 `CONTINUE`，10 秒内切回保存窗口，程序继续校验并保存。需要全程手动导出时输入 `MANUAL-SAVE`。 |
+| 保存或文件核验 | 按原谱名将本点导出到提示目录。若已有部分文件，仅补导缺失的光谱。关闭保存窗口。 | 常规编号输入 `CONTINUE`。确需保留 Bruker 原编号时输入 `KEEP-NUMBERS`。程序再次校验文件。 |
 | 清空结果 | 核对结果列表，必要时点右侧红色 × 清空已保存的光谱。 | 输入 `CLEAR`。 |
-| Stage 或 Go! | 按提示核对是否已经移动。若已到目标，确认载台停止、Y/Z 正常并关闭 Stage。若确认尚未移动，按现场规程将 X 移到提示的目标值，保持 Y/Z。 | 输入主界面的实际 X。位置核验通过后采集下一点。 |
+| Stage 或 Go! | 按提示核对是否已经移动。若确认尚未移动，按现场规程将 X 移到提示的目标值，保持 Y/Z。载台停止后读取主界面 Stage 行的实际 X。 | 输入实际 X 并按提示切回 Bruker，程序会关闭 Stage。若 Close 未成功，手动关闭后输入 `CONTINUE`。 |
+
+若现场出现 `7973-2 4.spx`、`7973-2 5.spx`、`7973-2 6.spx`，先确认是当前测点的完整一组，再用 `KEEP-NUMBERS` 继续试跑。程序要求数量正确、编号连续、SPX 内部谱名与文件名一致，并保留 Bruker 原编号。单改 Windows 文件名会导致内外谱名不一致。
 
 无法确认当前动作或需要停止时，在接管提示中输入 `STOP`。10 秒用于接管后切回 Bruker。程序收到确认并完成核对后，才会推进下一步。
 
@@ -211,7 +214,7 @@ $scanArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs --apply
 ```
 
-预览会显示起终点、移动次数、测点数和保存目录。执行后每次移动仍由操作员输入主界面的实际 X 确认到位。这个读数仅用于核验，后续计划坐标始终从首点 X 和步数计算。若无法自动确认结果列表已清空，按提示核对后输入 `CLEAR`。`--manual-save` 和 `--manual-clear` 可用于现场试跑。
+预览会显示起终点、移动次数、测点数和保存目录。执行后每次移动仍由操作员输入主界面的实际 X 确认到位，随后由程序关闭 Stage。这个读数仅用于核验，后续计划坐标始终从首点 X 和步数计算。若无法自动确认结果列表已清空，按提示核对后输入 `CLEAR`。`--manual-save` 和 `--manual-clear` 可用于现场试跑。
 
 ## 两点串联试跑
 
@@ -230,9 +233,17 @@ $twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-
 
 1. 程序自动确认首点的采集设置，点击 Acquire 并等待整组结束，再点击一条结果、按 `Ctrl+A`、打开保存对话框并校验本点谱名。
 2. 工具确认首点文件可读、谱名匹配且有通道数据后，才尝试点击结果列表右侧的红色 ×。若文件核验失败，保留结果并等待人工处理。若无法确认列表已清空，按提示人工核对或清空，输入 `CLEAR` 后才移动。
-3. 工具只移动 X。操作员确认载台停止和 Y/Z 正常，关闭 Stage 弹窗并输入主界面实际 X。通过校验后，程序再设置第二点、采集、保存并核验。第二点结果保留在列表中供检查。
+3. 工具只移动 X。操作员确认载台停止和 Y/Z 正常，输入主界面实际 X。通过校验后，程序关闭 Stage，再设置第二点、采集、保存并核验。第二点结果保留在列表中供检查。
 
 若现场只需手动清空，可执行 `run-two-points @twoArgs --apply --manual-clear`。若多文件完整路径仍被保存窗口拒绝，试跑时可改用 `run-two-points @twoArgs --apply --manual-save`。每点结束后，在 Bruker 手动用 `Ctrl+A` 选中并保存到计划目录。首点落盘验证通过后按提示清空，并输入 `CLEAR`。如果本点文件已经保存且有重复提示，先核对已有文件，避免覆盖。
+
+需要把同一次试跑的接管步骤和失败原因带回分析时，先开启 PowerShell 转录，用原来的测量命令执行。测量结束后关闭转录。
+
+```powershell
+Start-Transcript -Path ".\xrf-trial-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs --apply
+Stop-Transcript
+```
 
 ## 单点试跑与自动核对
 

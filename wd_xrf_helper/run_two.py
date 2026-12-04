@@ -8,7 +8,7 @@ import re
 import time
 
 from .actions import (
-    EXPORT, SAVE, STAGE, OperatorWindow, calculate_stage_target, move_stage,
+    EXPORT, SAVE, SAVE_TITLES, STAGE, OperatorWindow, calculate_stage_target, move_stage,
     planned_export_directory, save_spectra, verify_saved_spectra,
 )
 from .core import WorkflowError, decimal
@@ -78,8 +78,8 @@ def open_popup(window, parent, action, popup_class, titles=()):
     return result
 
 
-def focus_bruker(seconds=4):
-    print(f"请在 {seconds} 秒内切回 Bruker 的 POINT MODE 主窗口。", flush=True)
+def focus_bruker(seconds=4, target="POINT MODE 主窗口"):
+    print(f"请在 {seconds} 秒内切回 Bruker 的 {target}。", flush=True)
     time.sleep(seconds)
 
 
@@ -93,20 +93,23 @@ def operator_input(confirm, prompt):
     return answer
 
 
-def manual_step(step, instructions, confirm, verify, *, error=None, token="CONTINUE"):
+def manual_step(step, instructions, confirm, verify, *, error=None, token="CONTINUE", alternatives=None):
     if error is not None:
         print(f"{step}需要人工接管：{error}", flush=True)
     print(instructions, flush=True)
+    checks = {token: verify, **(alternatives or {})}
+    choices = " / ".join(checks)
     while True:
-        if operator_input(confirm, f"完成后回到 PowerShell 输入 {token}，输入 STOP 停止：").upper() != token:
+        answer = operator_input(confirm, f"完成后回到 PowerShell 输入 {choices}，输入 STOP 停止：").upper()
+        if answer not in checks:
             continue
         try:
-            verify()
+            result = checks[answer]()
         except Exception as exc:
             print(f"{step}还未通过核对：{exc}。请检查后再确认。", flush=True)
         else:
             print(f"{step}已确认。", flush=True)
-            return
+            return result
 
 
 def await_point_mode(window, closed_popup=None):
@@ -119,19 +122,50 @@ def await_point_mode(window, closed_popup=None):
         raise WorkflowError("POINT MODE 尚未恢复空闲，请检查循环采集状态和弹窗")
 
 
-def recover_save(window, directory, name, count, files, confirm, error):
-    def verify():
+def recover_save(window, files, confirm, error):
+    def verify(use_recorded_numbers=False):
         await_point_mode(window, SAVE)
-        if wait_stable(files.snapshot, 8, 2) is None:
-            missing = ", ".join(sorted(files.missing)[:5])
+        group = files.recorded_group() if use_recorded_numbers else files
+        if wait_stable(group.snapshot, 8, 2) is None:
+            missing = ", ".join(sorted(group.missing)[:5])
             raise WorkflowError(f"缺少光谱文件（例如 {missing}）" if missing else "光谱文件尚未写完或不可读")
-        verify_saved_spectra(directory, name, count)
+        verify_saved_spectra(group.directory, group.name, group.count, first_number=group.first_number)
+        if group.first_number != files.first_number:
+            last = group.first_number + group.count - 1
+            print(f"{group.name} 已人工确认保留 Bruker 原编号 {group.first_number}–{last}。", flush=True)
+        return group
 
-    manual_step(f"{name} 保存",
-                f"请核对 {directory} 下本点的 {count} 个 .spx。已保存的文件无需再次导出。"
-                "目录内没有本点文件时，点一条光谱、按 Ctrl+A 并通过双向箭头选择 Save。"
-                "已有部分文件时，仅选中缺失的光谱补导。核对谱名和组内编号，关闭保存弹窗后再确认。",
-                confirm, verify, error=error)
+    return manual_step(f"{files.name} 保存",
+                       f"请核对 {files.directory} 下本点的 {files.count} 个 .spx。已保存的文件无需再次导出。"
+                       "目录内没有本点文件时，点一条光谱、按 Ctrl+A，在双向箭头菜单选 Spectrum → Save。"
+                       "已有部分文件时仅补导缺失的光谱。关闭保存弹窗后确认。"
+                       "若 Bruker 生成的编号从 4 等其他数字开始，请按原谱名导出。"
+                       "确认是本点的完整一组后，可用 KEEP-NUMBERS 保留原编号并继续试跑。",
+                       confirm, verify, error=error, alternatives={"KEEP-NUMBERS": lambda: verify(True)})
+
+
+def open_save_dialog(window, name, confirm):
+    try:
+        window.select_results(window.main)
+        menu = open_popup(window, window.main, "export-arrow", EXPORT)
+        return open_popup(window, menu, "export-save", SAVE, SAVE_TITLES)
+    except Exception as exc:
+        error = exc
+
+    def visible_save_dialog():
+        dialog = window.popup(SAVE, SAVE_TITLES)
+        if not dialog or window.running():
+            raise WorkflowError("尚未检测到光谱保存窗口，请确认已选择 Spectrum → Save")
+        return dialog
+
+    dialog = manual_step(f"{name} 打开保存窗口",
+                         "请在 Bruker 点一条本点光谱并按 Ctrl+A。打开双向箭头菜单，选 Spectrum → Save。"
+                         "停留在光谱保存窗口，输入 CONTINUE 让程序接手。"
+                         "若要自行完成导出，输入 MANUAL-SAVE。",
+                         confirm, visible_save_dialog, error=error, alternatives={"MANUAL-SAVE": lambda: None})
+    if dialog:
+        focus_bruker(10, "光谱保存窗口")
+    return dialog
 
 
 def acquire_and_save(window, args, name, directory, confirm=input):
@@ -150,20 +184,23 @@ def acquire_and_save(window, args, name, directory, confirm=input):
         if not args.manual_save:
             focus_bruker(10)
 
+    dialog = None if args.manual_save else open_save_dialog(window, name, confirm)
     try:
-        if args.manual_save:
+        if not dialog:
             await_export(window, files, args.save_timeout)
             await_point_mode(window, SAVE)
         else:
-            window.select_results(window.main)
-            menu = open_popup(window, window.main, "export-arrow", EXPORT)
-            dialog = open_popup(window, menu, "export-save", SAVE, ("SAVE", "SAVE SPECTRUM"))
+            # The operator may have switched focus while confirming. Use the visible dialog again.
+            dialog = window.popup(SAVE, SAVE_TITLES)
+            if not dialog:
+                raise WorkflowError("光谱保存窗口已关闭，请核对当前结果")
             options = Namespace(**(vars(args) | {"spectrum_name": name}))
             save_spectra(window, dialog, options, directory=directory)
         verify_saved_spectra(directory, name, args.count)
     except Exception as exc:
-        recover_save(window, directory, name, args.count, files, confirm, exc)
+        files = recover_save(window, files, confirm, exc)
         focus_bruker(10)
+    return files
 
 
 def prepare_settings(window, name, count, confirm=input):
@@ -174,38 +211,39 @@ def prepare_settings(window, name, count, confirm=input):
             fields = {label: window.edit(control.handle) for label, control in controls.items()}
             if write:
                 fill_fields(fields, name, count, True, dialog, window.gui.GetForegroundWindow,
-                            report_manual_confirmation=False)
+                            report_manual_confirmation=False,
+                            type_value=lambda control, value: window.type_setting(dialog, control, value))
             else:
                 # Reopen after OK to check the settings Bruker committed.
                 verify_fields(fields, name, count)
             window.click(dialog, "settings-ok")
             await_point_mode(window, SETTINGS_CLASS)
+        print(f"{name} 采集设置已提交并重新核对，Number={FIRST_CYCLE_NUMBER}。", flush=True)
     except Exception as exc:
         manual_step(f"{name} 采集设置",
                     "请在 Bruker 使用已打开的采集设置窗口，或通过 Acquire 旁的小三角打开。"
                     f"确认循环采集和自动编号已启用，设置 Name={name}、Count={count}、"
-                    f"Number={FIRST_CYCLE_NUMBER}，点 OK。重新打开核对这三项，正确后点 OK 返回主窗口。",
+                    f"手动键入 Number={FIRST_CYCLE_NUMBER}，按 Tab 后点 OK。"
+                    "重新打开核对这三项，正确后点 OK 返回主窗口。",
                     confirm, lambda: await_point_mode(window, SETTINGS_CLASS), error=exc)
         focus_bruker(10)
 
 
-def clear_between_points(window, args, directory, name, confirm):
+def clear_between_points(window, args, directory, name, confirm, *, files=None):
+    files = files or SpectrumFiles(directory, name, args.count)
     try:
-        verify_saved_spectra(directory, name, args.count)
+        verify_saved_spectra(directory, name, args.count, first_number=files.first_number)
     except Exception as exc:
-        files = SpectrumFiles(directory, name, args.count)
-        recover_save(window, directory, name, args.count, files, confirm, exc)
+        recover_save(window, files, confirm, exc)
         focus_bruker(10)
 
     error = None
     if not args.manual_save and not args.manual_clear:
         try:
             window.clear_results(window.main)
-            if wait_stable(lambda: not window.running() and not window.result_grid(window.main)
-                           and window.gui.IsWindowEnabled(window.main), 3, 0.5) is not None:
-                print("本点光谱列表已清空，准备换点。", flush=True)
-                return
-            error = WorkflowError("程序尚未确认结果列表已清空")
+            await_point_mode(window)
+            print("本点光谱列表已清空，准备换点。", flush=True)
+            return
         except Exception as exc:
             error = exc
     manual_step(f"{name} 清空结果",
@@ -226,7 +264,8 @@ def position_next_point(window, args, start, previous_actual, target, confirm):
         print(f"请在 Bruker 核对载台状态和实际位置。若已移动，先等待到位；"
               f"仅在确认尚未移动、X 仍在上一点 {previous_actual:.3f} mm，且符合移动范围、步长和路径要求时，"
               f"手动在 Stage 中将 X 设为 {target:.3f} mm，保持 Y/Z 并点击一次 Go!。", flush=True)
-    print("在 Bruker 确认载台已停止、Y/Z 正常，关闭 Stage 弹窗，并读取主界面的实际 X。", flush=True)
+    print("在 Bruker 确认载台已停止、Y/Z 正常，读取主界面 Stage 行的实际 X。可先保持 Stage 弹窗打开。",
+          flush=True)
     while True:
         answer = operator_input(confirm, f"请输入到位后的实际 X（目标 {target:.3f} mm），或输入 STOP：")
         try:
@@ -234,13 +273,25 @@ def position_next_point(window, args, start, previous_actual, target, confirm):
             target_error = abs(readback - target)
             if target_error > decimal("0.01") or target_error >= abs(readback - previous_actual):
                 raise WorkflowError("实际 X 偏差过大或无法区分上一个点与目标点")
-            await_point_mode(window, STAGE)
         except Exception as exc:
             switch_seconds = 10
             print(f"到位还未通过核对：{exc}。上一点结果已保存，请核对载台后重新输入。", flush=True)
         else:
-            focus_bruker(switch_seconds)
-            return readback
+            break
+
+    try:
+        stage = window.popup(STAGE, ("CONFIGURATION STAGE",))
+        focus_bruker(switch_seconds, "Stage 弹窗" if stage else "POINT MODE 主窗口")
+        stage = window.popup(STAGE, ("CONFIGURATION STAGE",))
+        if stage:
+            window.click(stage, "stage-close")
+        await_point_mode(window, STAGE)
+        print(f"载台到位已确认，X={readback} mm，Stage 已关闭。", flush=True)
+    except Exception as exc:
+        manual_step("关闭 Stage", "若 Stage 仍然打开，请点击 Close 返回 POINT MODE 主窗口。", confirm,
+                    lambda: await_point_mode(window, STAGE), error=exc)
+        focus_bruker(10)
+    return readback
 
 
 def execute_scan(window, args, plan, confirm=input):
@@ -255,11 +306,11 @@ def execute_scan(window, args, plan, confirm=input):
         print(f"测点 {index + 1}/{plan.moves + 1}：{name}，计划 X={plan.x_at(index):.3f} mm。", flush=True)
         if index:
             previous_name = plan.name_at(index - 1)
-            clear_between_points(window, args, plan.directory, previous_name, confirm)
+            clear_between_points(window, args, plan.directory, previous_name, confirm, files=saved)
             print(f"{previous_name} 已保存并核验，准备移动到 {name}。", flush=True)
             actual_x = position_next_point(window, args, plan.x_at(index - 1), actual_x, plan.x_at(index), confirm)
         prepare_settings(window, name, args.count, confirm)
-        acquire_and_save(window, args, name, plan.directory, confirm)
+        saved = acquire_and_save(window, args, name, plan.directory, confirm)
 
     print(f"全部 {plan.moves + 1} 点已保存并核验，结果目录：{plan.directory}", flush=True)
 

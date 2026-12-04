@@ -75,7 +75,8 @@ def verify_fields(fields, name, count):
                                 "请核对循环采集和自动编号")
 
 
-def fill_fields(fields, name, count, apply, dialog_handle, foreground, *, report_manual_confirmation=True):
+def fill_fields(fields, name, count, apply, dialog_handle, foreground, *,
+                report_manual_confirmation=True, type_value=None):
     planned = point_settings(name, count)
     for label, control in fields.items():
         if label in planned and not control.is_enabled():
@@ -90,7 +91,10 @@ def fill_fields(fields, name, count, apply, dialog_handle, foreground, *, report
         if foreground() != dialog_handle or not control.is_visible() or not control.is_enabled():
             raise WorkflowError("采集设置窗口已离开前台或控件不可用，请人工核对当前值")
         if label == "Number" or control.window_text() != value:
-            control.set_edit_text(value)
+            if type_value is None:
+                control.set_edit_text(value)
+            else:
+                type_value(control, value)
     verify_fields(fields, name, count)
     if report_manual_confirmation:
         print("三个输入框读回一致。请在 Bruker 核对开关和数值，再手动点击 OK。")

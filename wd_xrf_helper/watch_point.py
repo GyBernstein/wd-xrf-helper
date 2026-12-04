@@ -62,20 +62,21 @@ class PointModeWindow:
         return cycling
 
 
-def spectrum_filenames(point_name, count):
-    return tuple(f"{point_name} {cycle}.spx" for cycle in range(FIRST_CYCLE_NUMBER, FIRST_CYCLE_NUMBER + count))
+def spectrum_filenames(point_name, count, *, first_number=FIRST_CYCLE_NUMBER):
+    return tuple(f"{point_name} {cycle}.spx" for cycle in range(first_number, first_number + count))
 
 
 class SpectrumFiles:
-    def __init__(self, directory, name, count):
+    def __init__(self, directory, name, count, *, first_number=FIRST_CYCLE_NUMBER):
         self.directory = Path(directory).resolve(strict=True)
         if not self.directory.is_dir():
             raise WorkflowError("导出路径必须是现有目录")
-        self.pattern = re.compile(rf"{re.escape(name)} [0-9]+\.spx", re.IGNORECASE | re.ASCII)
-        self.expected = {filename.casefold() for filename in spectrum_filenames(name, count)}
+        self.name, self.count, self.first_number = name, count, first_number
+        self.pattern = re.compile(rf"{re.escape(name)} ([0-9]+)\.spx", re.IGNORECASE | re.ASCII)
+        self.expected = {filename.casefold() for filename in spectrum_filenames(name, count, first_number=first_number)}
         self.missing = self.expected.copy()
 
-    def current_files(self):
+    def point_files(self):
         found = {}
         for path in self.directory.iterdir():
             if not self.pattern.fullmatch(path.name):
@@ -83,16 +84,33 @@ class SpectrumFiles:
             key = path.name.casefold()
             if key in found:
                 raise WorkflowError(f"发现重名光谱：{path.name}")
-            if key not in self.expected:
-                raise WorkflowError(f"发现超出本点编号范围的文件：{path.name}")
             if path.is_symlink() or not path.is_file():
                 raise WorkflowError(f"目标不是常规光谱文件：{path.name}")
             found[key] = path
         return found
 
+    def current_files(self):
+        found = self.point_files()
+        if unexpected := found.keys() - self.expected:
+            path = found[min(unexpected)]
+            raise WorkflowError(f"发现超出本点编号范围的文件：{path.name}")
+        return found
+
     def verify_empty(self):
-        if self.current_files():
+        if self.point_files():
             raise WorkflowError("导出目录已有本点光谱，请换一个目录或核对谱名后再开始")
+
+    def recorded_group(self):
+        found = self.point_files()
+        if len(found) != self.count:
+            raise WorkflowError(f"本点需要 {self.count} 个 .spx，目录有 {len(found)} 个")
+        first = min(int(self.pattern.fullmatch(path.name)[1]) for path in found.values())
+        if first < FIRST_CYCLE_NUMBER:
+            raise WorkflowError("光谱组内编号必须为正数")
+        group = SpectrumFiles(self.directory, self.name, self.count, first_number=first)
+        if found.keys() != group.expected:
+            raise WorkflowError("本点保存的光谱编号不连续")
+        return group
 
     def snapshot(self):
         current = self.current_files()

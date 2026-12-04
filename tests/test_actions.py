@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from wd_xrf_helper.actions import (
     ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory,
-    find_red_cross, move_stage, operate, planned_export_directory, save_spectra,
+    find_red_cross, move_stage, operate, planned_export_directory, popup_panel_point, save_spectra,
     selected_names, verify_saved_spectra,
 )
 from wd_xrf_helper.core import WorkflowError, decimal
@@ -20,21 +20,58 @@ class PointActionsTest(unittest.TestCase):
         self.assertEqual((856, 508), anchor_point(ANCHORS["acquire"], (582, 477, 1092, 528)))
         self.assertIsNone(anchor_point(ANCHORS["acquire"], (571, 465, 900, 516)))
 
-    def test_settings_ok_uses_the_hit_point_for_each_observed_panel_width(self):
+    def test_settings_ok_locates_the_footer_across_widths_and_rejects_ambiguity(self):
         window = Mock()
-        window.children.return_value = [13]
-        window.match_lineage.return_value = True
-        for right, point in ((1144, (939, 1356)), (1174, (947, 1353))):
-            with self.subTest(right=right):
-                window.gui.GetWindowRect.return_value = (778, 1341, right, 1374)
-                self.assertEqual((13, point), OperatorWindow.locate(window, 4, "settings-ok"))
-        window.gui.GetWindowRect.return_value = (778, 1341, 1168, 1374)
+        window.children.return_value = [13, 14]
+        window.match_lineage.side_effect = lambda handle, _: handle in (13, 14)
+        window.gui.GetParent.return_value = 12
+        for width in (359, 366, 389, 396):
+            with self.subTest(width=width):
+                rects = {13: (778, 1341, 778 + width, 1374), 14: (778, 1000, 778 + width, 1033),
+                         12: (774, 456, 782 + width, 1377)}
+                window.gui.GetWindowRect.side_effect = rects.__getitem__
+                handle, (x, y) = OperatorWindow.locate(window, 4, "settings-ok")
+                self.assertEqual(13, handle)
+                self.assertTrue(930 <= x <= 950 and 1353 <= y <= 1357)
+        rects[4] = (773, 455, 1179, 1380)
+        rects[13] = rects[14]
         with self.assertRaisesRegex(WorkflowError, "0 个候选"):
             OperatorWindow.locate(window, 4, "settings-ok")
-        window.children.return_value = [13, 14]
-        window.gui.GetWindowRect.side_effect = [(778, 1341, 1144, 1374), (778, 1341, 1174, 1374)]
+        rects[13] = rects[14] = (778, 1341, 1174, 1374)
         with self.assertRaisesRegex(WorkflowError, "2 个候选"):
             OperatorWindow.locate(window, 4, "settings-ok")
+
+    def test_export_save_uses_the_first_spectrum_save_from_the_new_probe(self):
+        root, panel = (2125, 570, 2313, 1156), (2126, 571, 2311, 1154)
+        self.assertEqual((2167, 676), popup_panel_point("export-save", panel, root))
+        self.assertEqual((2155, 670), popup_panel_point(
+            "export-save", (2116, 571, 2294, 1119), (2115, 570, 2296, 1121)))
+        self.assertIsNone(popup_panel_point("export-save", (2126, 620, 2311, 1154), root))
+        window = Mock()
+        window.children.return_value = []
+        window.match_lineage.return_value = True
+        window.gui.WindowFromPoint.return_value = 2
+        window.gui.GetParent.return_value = 1
+        window.gui.GetWindowRect.side_effect = {1: root, 2: panel}.__getitem__
+        self.assertEqual((2, (2167, 676)), OperatorWindow.locate(window, 1, "export-save"))
+
+    def test_stage_close_uses_the_new_footer_probe(self):
+        self.assertEqual((385, 885), anchor_point(ANCHORS["stage-close"], (156, 849, 609, 912)))
+
+    def test_setting_uses_keyboard_then_tab_in_the_verified_edit_control(self):
+        window = Mock()
+        edit = Mock(handle=31)
+        edit.window_text.return_value = "1"
+        window.gui.GetWindowRect.return_value = (10, 20, 180, 44)
+        window.has_focus.return_value = False
+        with self.assertRaisesRegex(WorkflowError, "焦点"):
+            OperatorWindow.type_setting(window, 4, edit, "1")
+        window.keyboard.send_keys.assert_not_called()
+        window.has_focus.return_value = True
+        OperatorWindow.type_setting(window, 4, edit, "1")
+        window.click_at.assert_called_with(4, 31, (20, 32))
+        self.assertEqual([("{HOME}+{END}1",), ("{TAB}",)],
+                         [entry.args for entry in window.keyboard.send_keys.call_args_list])
 
     def test_click_rejects_obscured_control(self):
         window = Mock()
@@ -159,6 +196,24 @@ class PointActionsTest(unittest.TestCase):
 
         self.assertEqual((x, y), find_red_cross(red_cross, x + 6, y))
         self.assertIsNone(find_red_cross(lambda *_: 255, x, y))
+
+    def test_clear_checks_red_cross_disappears_even_when_grid_remains_visible(self):
+        window = Mock()
+        window.result_grid.return_value = 2
+        window.locate.return_value = (3, None)
+        window.gui.GetWindowRect.side_effect = {2: (5, 100, 600, 130), 3: (604, 8, 649, 130)}.__getitem__
+        window.gui.WindowFromPoint.return_value = 3
+        window.gui.GetDC.return_value = 1
+        with (
+            patch("wd_xrf_helper.actions.find_red_cross", return_value=(626, 110)),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
+        ):
+            window.get_pixel.return_value = 0xFFFFFFFF
+            with self.assertRaisesRegex(WorkflowError, "未能确认"):
+                OperatorWindow.clear_results(window, 1)
+            window.get_pixel.return_value = 0xEEEEEE
+            OperatorWindow.clear_results(window, 1)
+        window.click_at.assert_called_with(1, 3, (626, 110))
 
     def test_direct_directory_keeps_existing_files_and_requires_valid_spx_for_clear(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -6,7 +6,9 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from wd_xrf_helper.core import WorkflowError
-from wd_xrf_helper.run_two import acquire_and_save, clear_between_points, execute_scan, plan_scan, prepare_settings
+from wd_xrf_helper.run_two import (
+    acquire_and_save, clear_between_points, execute_scan, plan_scan, position_next_point, prepare_settings,
+)
 from wd_xrf_helper.watch_point import spectrum_filenames
 
 
@@ -21,6 +23,7 @@ class TwoPointTest(unittest.TestCase):
         self.plan = plan_scan(self.args)
         self.window = Mock()
         self.window.running.return_value = False
+        self.window.popup.return_value = None
         self.sequence = Mock()
         self.sequence.operator_input.return_value = "119.37"
 
@@ -69,6 +72,29 @@ class TwoPointTest(unittest.TestCase):
         self.sequence.move.assert_called_once()
         self.assertEqual(2, self.sequence.operator_input.call_count)
         self.assertEqual(2, self.sequence.acquire_and_save.call_count)
+
+    @patch("builtins.print")
+    def test_stage_closes_after_valid_actual_x_and_can_continue_after_manual_close(self, _):
+        self.window.popup.return_value = 44
+        self.sequence.operator_input.side_effect = ["118.872", "119.37", "CONTINUE"]
+
+        def close(*_):
+            self.assertEqual(2, self.sequence.operator_input.call_count)
+            raise WorkflowError("Close 定位失败")
+
+        self.window.click.side_effect = close
+        with (
+            patch("wd_xrf_helper.run_two.open_popup", return_value=44),
+            patch("wd_xrf_helper.run_two.move_stage") as move,
+            patch("wd_xrf_helper.run_two.await_point_mode") as idle,
+            patch("wd_xrf_helper.run_two.focus_bruker"),
+        ):
+            actual = position_next_point(self.window, self.args, self.plan.start_x,
+                                         self.plan.start_x, self.plan.x_at(1), self.sequence.operator_input)
+        self.assertEqual(Decimal("119.37"), actual)
+        move.assert_called_once()
+        self.window.click.assert_called_once_with(44, "stage-close")
+        idle.assert_called_once()
 
     def test_plan_rejects_old_files_from_either_point(self):
         self.plan.directory.mkdir(parents=True)
@@ -230,7 +256,9 @@ class TwoPointTest(unittest.TestCase):
 
         def confirm(_):
             index = self.sequence.operator_input.call_count
-            saved = {2: filenames[:1], 3: filenames[1:]}
+            if index == 2:
+                return "MANUAL-SAVE"
+            saved = {3: filenames[:1], 4: filenames[1:]}
             for filename in saved.get(index, ()):
                 path = self.plan.directory / filename
                 path.write_text(f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
@@ -240,11 +268,64 @@ class TwoPointTest(unittest.TestCase):
         self.sequence.operator_input.side_effect = confirm
         with (
             patch("wd_xrf_helper.run_two.observe_cycle", side_effect=observe),
+            patch("wd_xrf_helper.run_two.await_export", side_effect=WorkflowError("未验证写盘")),
             patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read()),
             patch("wd_xrf_helper.run_two.focus_bruker"),
         ):
             acquire_and_save(self.window, self.args, "7973-1", self.plan.directory, self.sequence.operator_input)
         self.window.click.assert_called_once_with(self.window.main, "acquire")
         self.window.select_results.assert_called_once_with(self.window.main)
-        self.assertEqual(3, self.sequence.operator_input.call_count)
+        self.assertEqual(4, self.sequence.operator_input.call_count)
         self.assertEqual(sorted(filenames), sorted(path.name for path in self.plan.directory.iterdir()))
+
+    @patch("builtins.print")
+    def test_off_by_three_spectra_require_explicit_acceptance_and_recheck_before_clear(self, _):
+        self.plan.directory.mkdir(parents=True)
+        self.window.select_results.side_effect = WorkflowError("未选中结果")
+        shifted = spectrum_filenames("7973-1", 3, first_number=4)
+
+        def save_shifted(*_):
+            if self.sequence.operator_input.call_count == 1:
+                return "MANUAL-SAVE"
+            if self.sequence.operator_input.call_count == 2:
+                for name in shifted:
+                    path = self.plan.directory / name
+                    path.write_text(f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
+                                    '<Channels>1,2</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
+                return "CONTINUE"
+            return "KEEP-NUMBERS"
+
+        self.sequence.operator_input.side_effect = save_shifted
+        with (
+            patch("wd_xrf_helper.run_two.observe_cycle"),
+            patch("wd_xrf_helper.run_two.await_export", side_effect=WorkflowError("编号不匹配")),
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read()),
+            patch("wd_xrf_helper.run_two.focus_bruker"),
+        ):
+            files = acquire_and_save(self.window, self.args, "7973-1", self.plan.directory,
+                                     self.sequence.operator_input)
+            self.assertEqual(4, files.first_number)
+            clear_between_points(self.window, self.args, self.plan.directory, "7973-1",
+                                 self.sequence.operator_input, files=files)
+        self.assertEqual(3, self.sequence.operator_input.call_count)
+        self.window.clear_results.assert_called_once_with(self.window.main)
+        self.assertEqual(set(shifted), {path.name for path in self.plan.directory.iterdir()})
+
+    @patch("builtins.print")
+    def test_manual_open_of_save_dialog_still_exercises_automatic_export(self, _):
+        self.plan.directory.mkdir(parents=True)
+        self.window.popup.return_value = 44
+        self.sequence.operator_input.return_value = "CONTINUE"
+        with (
+            patch("wd_xrf_helper.run_two.observe_cycle"),
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.run_two.open_popup", side_effect=[33, WorkflowError("未定位 export-save")]),
+            patch("wd_xrf_helper.run_two.focus_bruker") as focus,
+            patch("wd_xrf_helper.run_two.save_spectra") as save,
+            patch("wd_xrf_helper.run_two.verify_saved_spectra") as verify,
+        ):
+            acquire_and_save(self.window, self.args, "7973-1", self.plan.directory, self.sequence.operator_input)
+        focus.assert_called_once_with(10, "光谱保存窗口")
+        self.assertEqual((self.window, 44), save.call_args.args[:2])
+        verify.assert_called_once_with(self.plan.directory, "7973-1", 3)

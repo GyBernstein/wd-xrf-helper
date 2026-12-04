@@ -15,6 +15,7 @@ from .watch_point import PointModeWindow, SpectrumFiles, spectrum_filenames, val
 
 STAGE = "TStageControlSettingsForm.UnicodeClass"
 SAVE = "TRTOpenSaveDialog.UnicodeClass"
+SAVE_TITLES = ("SAVE", "SAVE SPECTRUM")
 EXPORT = "TSpectrumExportImportMenuForm.UnicodeClass"
 RESULT_GRID = ("TRTMultiGrid.UnicodeClass", "TScrollGridFrame", "TPanel",
                "TPanel", "TPanel", "TSpectrumMeasureFrame")
@@ -32,19 +33,16 @@ class Anchor:
 ANCHORS = {
     "acquire": Anchor(("TPanel", "TPanel", "TSpectrumMeasureFrame"), (274, 31), (510, 510), (51, 51)),
     "settings": Anchor(("TPanel", "TPanel", "TSpectrumMeasureFrame"), (319, 33), (510, 510), (51, 51)),
-    "settings-ok": Anchor(("TPanel", "TPanel", SETTINGS_CLASS), (161, 15), (359, 366), (33, 33)),
     "stage-open": Anchor(("TRTMultiGrid.UnicodeClass", "TPanel", "THardwareMeasureFrame"),
                          (157, 71), (2535, 2543), (81, 81)),
     "stage-go": Anchor(("TPanel", "TPanel", "TPanel", STAGE), (357, 317), (440, 440), (525, 525)),
+    "stage-close": Anchor(("TPanel", "TPanel", STAGE), (229, 36), (453, 453), (63, 63)),
     "export-arrow": Anchor(("TPanel", "TSpectrumMeasureFrame"), (9, 54), (45, 45), (823, 855)),
-    "export-save": Anchor(("TPanel", EXPORT), (41, 103), (185, 185), (583, 583)),
     "save-confirm": Anchor(("TPanel", "TPanel", "TPanel", "TPanel", SAVE),
                            (158, 51), (273, 273), (163, 163)),
 }
 
-# The same OK panel was probed at two widths. Each layout has its own hit point.
-WIDE_SETTINGS_OK = Anchor(ANCHORS["settings-ok"].lineage, (169, 12), (396, 396), (33, 33))
-
+POPUP_PANELS = {"settings-ok": ("TPanel", "TPanel", SETTINGS_CLASS), "export-save": ("TPanel", EXPORT)}
 
 def anchor_point(anchor, rect):
     left, top, right, bottom = rect
@@ -55,6 +53,24 @@ def anchor_point(anchor, rect):
     if not (0 <= dx < right - left and 0 <= dy < bottom - top):
         return None
     return left + dx, top + dy
+
+
+def popup_panel_point(action, rect, parent):
+    left, top, right, bottom = rect
+    p_left, p_top, p_right, p_bottom = parent
+    width, height = right - left, bottom - top
+    if not (width > 0 and height > 0 and p_top <= top
+            and 0 <= left - p_left <= 8 and 0 <= p_right - right <= 8
+            and 0 <= p_bottom - bottom <= 8):
+        return None
+    if action == "settings-ok":
+        # The full-width footer below Spectrum is the only short panel aligned with the bottom.
+        if 0.027 <= height / (p_bottom - p_top) <= 0.045:
+            return left + round(width * 0.43), top + height // 2
+    elif 0 <= top - p_top <= 8 and 0.30 <= width / height <= 0.34:
+        # Spectrum → Save is the first Save entry. The other Save entries sit lower.
+        return left + round(width * 0.22), top + round(height * 0.18)
+    return None
 
 
 class OperatorWindow(PointModeWindow):
@@ -112,17 +128,39 @@ class OperatorWindow(PointModeWindow):
         return True
 
     def locate(self, root, action):
-        anchor = ANCHORS[action]
-        layouts = (anchor, WIDE_SETTINGS_OK) if action == "settings-ok" else (anchor,)
-        candidates = []
-        for handle in self.children(root, anchor.lineage[0]):
-            if self.match_lineage(handle, anchor.lineage):
+        anchor = ANCHORS.get(action)
+        lineage = anchor.lineage if anchor else POPUP_PANELS[action]
+        candidates, seen = [], []
+        for handle in self.children(root, lineage[0]):
+            if self.match_lineage(handle, lineage):
                 rect = self.gui.GetWindowRect(handle)
-                for layout in layouts:
-                    point = anchor_point(layout, rect)
+                seen.append(rect)
+                if anchor:
+                    point = anchor_point(anchor, rect)
+                else:
+                    parent = self.gui.GetWindowRect(self.gui.GetParent(handle))
+                    point = popup_panel_point(action, rect, parent)
+                if point is not None:
+                    candidates.append((handle, point))
+        if not candidates and not anchor:
+            # A transient popup may be drawable before the control enumeration catches up.
+            left, top, right, bottom = self.gui.GetWindowRect(root)
+            if action == "settings-ok":
+                guess = (left + round((right - left) * 0.43), bottom - round((bottom - top) * 0.026))
+            else:
+                guess = (left + round((right - left) * 0.22), top + round((bottom - top) * 0.18))
+            handle = self.gui.WindowFromPoint(guess)
+            if self.match_lineage(handle, lineage):
+                parent = self.gui.GetParent(handle)
+                if (parent if action == "export-save" else self.gui.GetParent(parent)) == root:
+                    rect = self.gui.GetWindowRect(handle)
+                    point = popup_panel_point(action, rect, self.gui.GetWindowRect(parent))
                     if point is not None:
                         candidates.append((handle, point))
-        return unique(candidates, f"{action} 的日志布局锚点")
+        label = f"{action} 的布局锚点"
+        if len(candidates) != 1:
+            label += f"；窗口={self.gui.GetWindowRect(root)}，同类面板={seen[:10]}"
+        return unique(candidates, label)
 
     def check_foreground(self, root):
         foreground = self.gui.GetForegroundWindow()
@@ -145,21 +183,42 @@ class OperatorWindow(PointModeWindow):
         left, top, right, bottom = self.gui.GetWindowRect(grid)
         if right - left < 420 or bottom - top < 18:
             raise WorkflowError("光谱结果列表范围与现场布局不一致")
-        # First data row, away from the editable name and per-row checkbox.
-        return grid, (left + 390, top + 10)
+        # First data row, using the counts column away from the editable name.
+        return grid, (left + 270, top + 10)
 
-    def has_focus(self, handle):
+    def focused_handle(self):
         info = self.win32structures.GUITHREADINFO()
         info.cbSize = ctypes.sizeof(info)
         if not self.win32functions.GetGUIThreadInfo(self.thread_id, ctypes.byref(info)):
             raise WorkflowError("无法读取结果列表的键盘焦点")
-        return info.hwndFocus == handle
+        return info.hwndFocus
+
+    def has_focus(self, handle):
+        return self.focused_handle() == handle
+
+    def type_setting(self, root, control, value):
+        left, top, right, bottom = self.gui.GetWindowRect(control.handle)
+        self.click_at(root, control.handle, (left + min(10, (right - left) // 2), (top + bottom) // 2))
+        self.check_foreground(root)
+        if not self.has_focus(control.handle):
+            raise WorkflowError("采集设置输入框未取得焦点")
+        # Normal edit and focus events commit Delphi spin-edit values.
+        self.keyboard.send_keys("{HOME}+{END}" + value, vk_packet=False)
+        self.check_foreground(root)
+        if not self.has_focus(control.handle) or control.window_text() != value:
+            raise WorkflowError(f"采集设置键入后未读到 {value!r}")
+        self.keyboard.send_keys("{TAB}")
 
     def select_results(self, root):
         grid, point = self.result_row(root)
         self.click_at(root, grid, point)
-        if wait_stable(lambda: self.has_focus(grid), 3, 0) is None:
-            raise WorkflowError("光谱列表未取得焦点，请手动选中一条结果后按 Ctrl+A")
+        if wait_stable(lambda: self.has_focus(grid), 1, 0) is None:
+            # A second click on a different non-editable cell can focus the grid.
+            self.click_at(root, grid, (point[0] + 120, point[1]))
+            if wait_stable(lambda: self.has_focus(grid), 2, 0) is None:
+                focus = self.focused_handle()
+                kind = self.gui.GetClassName(focus) if focus else "无"
+                raise WorkflowError(f"光谱列表未取得焦点（当前 {kind}），请选中一条结果后按 Ctrl+A")
         self.check_foreground(root)
         if not self.has_focus(grid):
             raise WorkflowError("结果列表焦点已变化，未发送 Ctrl+A")
@@ -188,9 +247,46 @@ class OperatorWindow(PointModeWindow):
         if point is None:
             raise WorkflowError("未唯一识别到结果列表右侧的红色 ×")
         self.click_at(root, panel, point)
+        # Check the icon in its normal state, after moving off the hover area.
+        self.mouse.move(coords=(point[0] - 45, point[1]))
+
+        def cleared():
+            self.check_foreground(root)
+            if not self.result_grid(root):
+                return True
+            if self.gui.WindowFromPoint(point) != panel:
+                return False
+            dc = self.gui.GetDC(0)
+            try:
+                x, y = point
+                colors = (self.get_pixel(int(dc), px, py)
+                          for px in range(x - 6, x + 7) for py in range(y - 6, y + 7))
+                return all(color != 0xFFFFFFFF and not is_red(color) for color in colors)
+            finally:
+                self.gui.ReleaseDC(0, dc)
+
+        if wait_stable(cleared, 3, 0.5) is None:
+            raise WorkflowError("点击红色 × 后未能确认列表清空")
 
     def click(self, root, action):
-        handle, point = self.locate(root, action)
+        # The custom popup may become visible just before Delphi lays out its inner panel.
+        if action in POPUP_PANELS:
+            error = None
+
+            def locate_panel():
+                nonlocal error
+                try:
+                    return self.locate(root, action)
+                except WorkflowError as exc:
+                    error = exc
+                    return None
+
+            result = wait_stable(locate_panel, 2, 0)
+            if result is None:
+                raise error or WorkflowError(f"{action} 未能定位")
+            handle, point = result
+        else:
+            handle, point = self.locate(root, action)
         self.click_at(root, handle, point)
 
     def click_at(self, root, handle, point):
@@ -216,18 +312,19 @@ class OperatorWindow(PointModeWindow):
         return [self.edit(handle) for handle in fields]
 
 
-def find_red_cross(pixel, guess_x, guess_y):
-    def red(value):
-        return value != 0xFFFFFFFF and (value & 255) > 175 and (
-            (value >> 8) & 255) < 110 and ((value >> 16) & 255) < 110
+def is_red(value):
+    return value != 0xFFFFFFFF and (value & 255) > 175 and (
+        (value >> 8) & 255) < 110 and ((value >> 16) & 255) < 110
 
+
+def find_red_cross(pixel, guess_x, guess_y):
     diagonal = ((0, 0), (-4, -4), (4, -4), (-4, 4), (4, 4))
     off_diagonal = ((0, -4), (0, 4), (-4, 0), (4, 0))
     hits = []
     for y in range(guess_y - 4, guess_y + 5):
         for x in range(guess_x - 12, guess_x + 13):
-            if (all(red(pixel(x + dx, y + dy)) for dx, dy in diagonal)
-                    and not any(red(pixel(x + dx, y + dy)) for dx, dy in off_diagonal)):
+            if (all(is_red(pixel(x + dx, y + dy)) for dx, dy in diagonal)
+                    and not any(is_red(pixel(x + dx, y + dy)) for dx, dy in off_diagonal)):
                 hits.append((x, y))
     if not hits or max(x for x, _ in hits) - min(x for x, _ in hits) > 3 or (
             max(y for _, y in hits) - min(y for _, y in hits) > 3):
@@ -290,8 +387,8 @@ def planned_export_directory(args):
     return root
 
 
-def verify_saved_spectra(directory, name, count):
-    files = SpectrumFiles(directory, name, count)
+def verify_saved_spectra(directory, name, count, *, first_number=1):
+    files = SpectrumFiles(directory, name, count, first_number=first_number)
     files_found = files.current_files()
     if files_found.keys() != files.expected:
         raise WorkflowError(f"测点 {name} 的文件不完整，保留结果列表")
@@ -301,9 +398,11 @@ def verify_saved_spectra(directory, name, count):
         except (ET.ParseError, OSError) as exc:
             raise WorkflowError(f"{path.name} 无法读成 SPX，保留结果列表") from exc
         data = root.find("./ClassInstance[@Type='TRTSpectrum']")
-        if (root.tag != "TRTSpectrum" or data is None or data.get("Name", "").casefold() != path.stem.casefold()
-                or not (data.findtext("Channels") or "").strip()):
-            raise WorkflowError(f"{path.name} 的谱名或通道数据不符，保留结果列表")
+        if root.tag != "TRTSpectrum" or data is None or not (data.findtext("Channels") or "").strip():
+            raise WorkflowError(f"{path.name} 缺少 Bruker 光谱或通道数据，保留结果列表")
+        native_name = data.get("Name", "")
+        if native_name.casefold() != path.stem.casefold():
+            raise WorkflowError(f"{path.name} 的 SPX 内部谱名为 {native_name!r}，请按原谱名导出，保留结果列表")
 
 
 def selected_names(text, expected):
@@ -357,7 +456,7 @@ def save_spectra(window, root, args, *, directory=None):
     window.click(root, "save-confirm")
 
     def saved():
-        if (window.popup(SAVE, ("SAVE", "SAVE SPECTRUM"))
+        if (window.popup(SAVE, SAVE_TITLES)
                 or not window.gui.IsWindowEnabled(window.main)):
             return None
         return files.snapshot()
@@ -374,7 +473,7 @@ def operate(args):
     action = args.action
     popup_class, titles = {
         "stage-go": (STAGE, ("CONFIGURATION STAGE",)),
-        "save-point": (SAVE, ("SAVE", "SAVE SPECTRUM")),
+        "save-point": (SAVE, SAVE_TITLES),
         "export-save": (EXPORT, ()),
     }.get(action, (None, ()))
     if args.apply:
@@ -404,7 +503,7 @@ def operate(args):
         expected_class = {"stage-open": STAGE, "settings": "TSpectrumCancelModeForm.UnicodeClass",
                           "export-arrow": EXPORT, "export-save": SAVE}.get(action)
         if expected_class and wait_stable(
-                lambda: window.popup(expected_class, ("SAVE", "SAVE SPECTRUM") if action == "export-save" else ()),
+                lambda: window.popup(expected_class, SAVE_TITLES if action == "export-save" else ()),
                 5, 0) is None:
             raise WorkflowError("点击后未观察到预期窗口，请在 Bruker 核对")
         if action == "acquire" and wait_stable(window.running, 8, 0) is None:
