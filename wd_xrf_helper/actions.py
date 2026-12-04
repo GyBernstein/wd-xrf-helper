@@ -42,6 +42,9 @@ ANCHORS = {
                            (158, 51), (273, 273), (163, 163)),
 }
 
+# The same OK panel was probed at two widths. Each layout has its own hit point.
+WIDE_SETTINGS_OK = Anchor(ANCHORS["settings-ok"].lineage, (169, 12), (396, 396), (33, 33))
+
 
 def anchor_point(anchor, rect):
     left, top, right, bottom = rect
@@ -110,12 +113,15 @@ class OperatorWindow(PointModeWindow):
 
     def locate(self, root, action):
         anchor = ANCHORS[action]
+        layouts = (anchor, WIDE_SETTINGS_OK) if action == "settings-ok" else (anchor,)
         candidates = []
         for handle in self.children(root, anchor.lineage[0]):
             if self.match_lineage(handle, anchor.lineage):
-                point = anchor_point(anchor, self.gui.GetWindowRect(handle))
-                if point is not None:
-                    candidates.append((handle, point))
+                rect = self.gui.GetWindowRect(handle)
+                for layout in layouts:
+                    point = anchor_point(layout, rect)
+                    if point is not None:
+                        candidates.append((handle, point))
         return unique(candidates, f"{action} 的日志布局锚点")
 
     def check_foreground(self, root):

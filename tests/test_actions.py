@@ -20,6 +20,22 @@ class PointActionsTest(unittest.TestCase):
         self.assertEqual((856, 508), anchor_point(ANCHORS["acquire"], (582, 477, 1092, 528)))
         self.assertIsNone(anchor_point(ANCHORS["acquire"], (571, 465, 900, 516)))
 
+    def test_settings_ok_uses_the_hit_point_for_each_observed_panel_width(self):
+        window = Mock()
+        window.children.return_value = [13]
+        window.match_lineage.return_value = True
+        for right, point in ((1144, (939, 1356)), (1174, (947, 1353))):
+            with self.subTest(right=right):
+                window.gui.GetWindowRect.return_value = (778, 1341, right, 1374)
+                self.assertEqual((13, point), OperatorWindow.locate(window, 4, "settings-ok"))
+        window.gui.GetWindowRect.return_value = (778, 1341, 1168, 1374)
+        with self.assertRaisesRegex(WorkflowError, "0 个候选"):
+            OperatorWindow.locate(window, 4, "settings-ok")
+        window.children.return_value = [13, 14]
+        window.gui.GetWindowRect.side_effect = [(778, 1341, 1144, 1374), (778, 1341, 1174, 1374)]
+        with self.assertRaisesRegex(WorkflowError, "2 个候选"):
+            OperatorWindow.locate(window, 4, "settings-ok")
+
     def test_click_rejects_obscured_control(self):
         window = Mock()
         window.running.return_value = False
