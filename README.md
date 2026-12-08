@@ -155,7 +155,7 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 `--flat-output` 直接保存到示例中的 `D:\DATA\POINT\1`。省略时按工作站本地日期及料号生成子目录。文件按固定谱名前缀加组内编号保存，例如 `7973-1 1.spx` 到 `7973-1 3.spx`。程序核对保存窗口列出的名称完整匹配。若不匹配，日志会列出预期数量、实际选中数量和缺少的文件名。已存在本点文件时停止。实际保存后检查新文件非空、大小和写入时间稳定。
 
-先用 3 个文件试验此版 Bruker 是否接受多个带绝对路径的文件名。若对话框不接受、路径读回截断或出现新弹窗，现场检查原生窗口和输出目录。可手动在原生对话框导航到生成的目录再保存。已有文件要先核对，避免覆盖或重复点击。
+工具通过保存窗口左侧目录树选择目标目录。右下角 `File name` 保留 Bruker 生成的文件名列表，例如 `"7973-1 1.spx""7973-1 2.spx""7973-1 3.spx"`。如果目录识别失败，可在左侧目录树手动选中目的地，核对窗口顶部路径，再保存。
 
 ### 保存核验通过后换点
 
@@ -170,14 +170,14 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 ## 两种自动测量的光谱命名
 
-`run-two-points` 和 `run-scan` 使用相同的点号和点内编号。`--spectrum-base` 输入基名，例如 `7973`。`--first-number` 是起始测点号，默认 `1`。`--count` 是每个点的循环次数。
+`run-two-points` 和 `run-scan` 使用相同的点号和点内编号。`--spectrum-base` 输入基名，例如 `7973`。`--first-number` 是起始测点号，默认 `1`。`--count` 是每个点的循环次数。指定 `--flat-output` 后，两条命令都把文件直接保存到 `--output-root`，并把料号放进采集谱名前缀。下表使用 `--material RB23001 --flat-output`。
 
 | 测点 | 采集设置 | 本点输出（每点采 3 次） |
 |---|---|---|
-| 第 1 点 | Spectrum Name `7973-1`，Number `1` | `7973-1 1.spx`、`7973-1 2.spx`、`7973-1 3.spx` |
-| 第 2 点 | Spectrum Name `7973-2`，Number `1` | `7973-2 1.spx`、`7973-2 2.spx`、`7973-2 3.spx` |
+| 第 1 点 | Spectrum Name `RB23001-7973-1`，Number `1` | `RB23001-7973-1 1.spx` 到 `RB23001-7973-1 3.spx` |
+| 第 2 点 | Spectrum Name `RB23001-7973-2`，Number `1` | `RB23001-7973-2 1.spx` 到 `RB23001-7973-2 3.spx` |
 
-每点启动 Acquire 前，工具通过键盘写入 Spectrum Name、Count，并重新键入 Number `1`。它用 Tab 提交编辑，再点 OK，重新打开设置核对这三项。请在试跑前启用 Bruker 的循环采集和自动编号。自动保存默认要求本点的独立文件从 `1` 到 `Count` 完整匹配。测到下一点时 Spectrum Name 的点号加 `1`。
+省略 `--flat-output` 时，目录沿用 `输出根目录\日期\料号`，谱名形如 `7973-1`。每点启动 Acquire 前，工具通过键盘写入 Spectrum Name、Count，并重新键入 Number `1`。用 Tab 提交编辑，再点 OK，重新打开设置核对这三项。写入或提交核对失败时，工具会自动再尝试一次。请在试跑前启用 Bruker 的循环采集和自动编号。自动保存要求本点文件从 `1` 到 `Count` 完整匹配。
 
 ## 两种自动测量的人工接管
 
@@ -188,7 +188,7 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 | 采集设置或 OK | 核对循环采集和自动编号已开启。按提示设定 `Name`、`Count`，键入 `Number=1` 后按 Tab，再点 OK。重新打开核对，再点 OK。 | 输入 `CONTINUE`。 |
 | Acquire 或等待整组结束 | 先看采集是否已经开始。确认本点从未开始时，手动点一次 Acquire。整组结束后核对本点全部光谱。 | 输入 `CONTINUE`。 |
 | 选中结果或打开保存窗口 | 点一条结果，按 `Ctrl+A`。在双向箭头菜单的 **Spectrum** 分组里点第一个 **Save…**，停在保存窗口。 | 输入 `CONTINUE`，10 秒内切回保存窗口，程序继续校验并保存。需要全程手动导出时输入 `MANUAL-SAVE`。 |
-| 保存或文件核验 | 按原谱名将本点导出到提示目录。若已有部分文件，仅补导缺失的光谱。关闭保存窗口。 | 常规编号输入 `CONTINUE`。确需保留 Bruker 原编号时输入 `KEEP-NUMBERS`。程序再次校验文件。 |
+| 保存或文件核验 | 在左侧目录树选中提示目录，按 Bruker 生成的文件名保存。若已有部分文件，仅补导缺失的光谱。关闭保存窗口。 | 常规编号输入 `CONTINUE`。确需保留 Bruker 原编号时输入 `KEEP-NUMBERS`。程序再次校验文件。 |
 | 清空结果 | 核对结果列表，必要时点右侧红色 × 清空已保存的光谱。 | 输入 `CLEAR`。 |
 | Stage 或 Go! | 按提示核对是否已经移动。若确认尚未移动，按现场规程将 X 移到提示的目标值，保持 Y/Z。载台停止后读取主界面 Stage 行的实际 X。 | 输入实际 X 并按提示切回 Bruker，程序会关闭 Stage。若 Close 未成功，手动关闭后输入 `CONTINUE`。 |
 
@@ -198,9 +198,9 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 ## 按总距离测量
 
-操作员在 Bruker 的 POINT MODE 手动将载台定位到首点，读取实际 X。用 `--actual-x` 记录首点坐标，用 `--step-x` 指定每步移动量，用 `--distance-mm` 指定首点到终点的总距离。程序从当前位置测首点。每点保存并核验后，才清空已保存结果并移动到下一计划坐标。最后一点保存完成就停。
+操作员在 Bruker 的 POINT MODE 手动将载台定位到首点，读取实际 X。用 `--actual-x` 记录首点坐标，用 `--step-x` 指定每步移动量，用 `--distance-mm` 指定首点到终点的总距离。程序从当前位置测首点。每点保存并核验后清空结果区，末点清空后结束。
 
-例如首点 X=180.829 mm，步长 5 mm，总距离 15 mm，计划坐标依次为 180.829、185.829、190.829、195.829 mm。共移动 3 次，采集 4 个点。`--count` 指定每个点的采集次数，现场可先用 3 次短测。总距离必须是绝对步长的整数倍，且终点必须在现场确认的 X 范围内。步长为负时向 X 减小方向走，总距离保持正数。
+例如首点 X=180.829 mm，步长 5 mm，总距离 15 mm，计划坐标依次为 180.829、175.829、170.829、165.829 mm。共移动 3 次，采集 4 个点。两种自动测量都默认每次从当前计划坐标减去步长绝对值。确需逐步增加 X 时加 `--x-direction increase`。总距离是正数，必须能被步长整除，且终点须在现场确认的 X 范围内。单步 `point-action stage-go` 使用带正负号的步长。
 
 先按下面命令预览。PID、X 范围、单次步长上限和全部示例数值请按现场填写，起始点号应避开已有文件。
 
@@ -209,7 +209,7 @@ $brukerPid = 15848
 $scanArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-output',
               '--material', 'RB23001', '--spectrum-base', '7973', '--first-number', '3', '--count', '3',
               '--actual-x', '180.829', '--step-x', '5', '--distance-mm', '15',
-              '--x-min', '180', '--x-max', '200', '--max-step', '5')
+              '--x-min', '165', '--x-max', '200', '--max-step', '5')
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs --apply
 ```
@@ -220,22 +220,22 @@ $scanArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 首点按现场规程定位。启动前确认 Bruker 的循环模式和自动编号已启用，关闭设置及保存弹窗。若光谱列表已有数据，先保存需要保留的结果，再点右侧红色 × 清空。工具会分别设置两个点的 `Name`、`Count` 和 `Number=1`，以命令中的 `--count` 为准。
 
-以下参数为示例。PID、实测 X、步长和上下限按工作站实际情况填写。`--flat-output` 直接写入已存在的 `D:\DATA\POINT\1`。示例用 `--first-number 3` 生成 `7973-3` 和 `7973-4`，用于避开试跑已有的 `7973-1` 文件。如果这些名称也已存在，请选用新的点号。
+以下参数为示例。PID、实测 X、步长和上下限按工作站实际情况填写。`--flat-output` 直接写入已存在的 `D:\DATA\POINT\1`。示例用 `--first-number 3` 生成 `RB23001-7973-3` 和 `RB23001-7973-4`。如果这些名称已存在，请选用新的点号。
 
 ```powershell
 $brukerPid = 15848
 $twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-output',
              '--material', 'RB23001', '--spectrum-base', '7973', '--first-number', '3', '--count', '3',
-             '--actual-x', '180.829', '--step-x', '5', '--x-min', '180', '--x-max', '200', '--max-step', '5')
+             '--actual-x', '180.829', '--step-x', '5', '--x-min', '175', '--x-max', '200', '--max-step', '5')
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-two-points @twoArgs --apply
 ```
 
 1. 程序自动确认首点的采集设置，点击 Acquire 并等待整组结束，再点击一条结果、按 `Ctrl+A`、打开保存对话框并校验本点谱名。
 2. 工具确认首点文件可读、谱名匹配且有通道数据后，才尝试点击结果列表右侧的红色 ×。若文件核验失败，保留结果并等待人工处理。若无法确认列表已清空，按提示人工核对或清空，输入 `CLEAR` 后才移动。
-3. 工具只移动 X。操作员确认载台停止和 Y/Z 正常，输入主界面实际 X。通过校验后，程序关闭 Stage，再设置第二点、采集、保存并核验。第二点结果保留在列表中供检查。
+3. 工具只移动 X。操作员确认载台停止和 Y/Z 正常，输入主界面实际 X。通过校验后，程序关闭 Stage，再设置第二点、采集、保存、核验并清空结果区。
 
-若现场只需手动清空，可执行 `run-two-points @twoArgs --apply --manual-clear`。若多文件完整路径仍被保存窗口拒绝，试跑时可改用 `run-two-points @twoArgs --apply --manual-save`。每点结束后，在 Bruker 手动用 `Ctrl+A` 选中并保存到计划目录。首点落盘验证通过后按提示清空，并输入 `CLEAR`。如果本点文件已经保存且有重复提示，先核对已有文件，避免覆盖。
+若现场只需手动清空，可执行 `run-two-points @twoArgs --apply --manual-clear`。如需手动选择目录并保存，可加 `--manual-save`。每点结束后，在 Bruker 用 `Ctrl+A` 选中本点结果，保存到计划目录。程序核验后按提示清空，并输入 `CLEAR`。如果出现重名提示，先核对已有文件。
 
 需要把同一次试跑的接管步骤和失败原因带回分析时，先开启 PowerShell 转录，用原来的测量命令执行。测量结束后关闭转录。
 

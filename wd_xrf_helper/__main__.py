@@ -54,7 +54,7 @@ def add_stage_options(parser):
 def add_scan_options(scan):
     scan.add_argument("--pid", required=True, type=int)
     scan.add_argument("--output-root", required=True, type=Path)
-    scan.add_argument("--flat-output", action="store_true", help="直接保存到 --output-root")
+    scan.add_argument("--flat-output", action="store_true", help="直接保存到 --output-root，谱名前加料号")
     scan.add_argument("--material", required=True)
     scan.add_argument("--spectrum-base", required=True, help="不含点号的谱名基名，例如 7973")
     scan.add_argument("--first-number", type=int, default=1, help="首个测点的点号，例如 1 生成谱名 7973-1（默认 1）")
@@ -66,6 +66,8 @@ def add_scan_options(scan):
                      help="由操作员在 Bruker 导出并清空结果，工具核验落盘后继续换点")
     scan.add_argument("--manual-clear", action="store_true",
                      help="每点保存验证后，由操作员手动清空结果列表")
+    scan.add_argument("--x-direction", choices=["decrease", "increase"], default="decrease",
+                      help="按步长绝对值移动，默认 decrease 使 X 逐点减小")
     add_stage_options(scan)
 
 def main():

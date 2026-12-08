@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from wd_xrf_helper.actions import (
     ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory,
-    find_red_cross, move_stage, operate, planned_export_directory, popup_panel_point, save_spectra,
+    find_red_cross, move_stage, operate, planned_export_directory, popup_panel_point, save_folder_item, save_spectra,
     selected_names, verify_saved_spectra,
 )
 from wd_xrf_helper.core import WorkflowError, decimal
@@ -64,14 +64,45 @@ class PointActionsTest(unittest.TestCase):
         edit.window_text.return_value = "1"
         window.gui.GetWindowRect.return_value = (10, 20, 180, 44)
         window.has_focus.return_value = False
-        with self.assertRaisesRegex(WorkflowError, "焦点"):
-            OperatorWindow.type_setting(window, 4, edit, "1")
+        with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None):
+            with self.assertRaisesRegex(WorkflowError, "焦点"):
+                OperatorWindow.type_setting(window, 4, edit, "1")
         window.keyboard.send_keys.assert_not_called()
         window.has_focus.return_value = True
-        OperatorWindow.type_setting(window, 4, edit, "1")
+        edit.window_text.side_effect = ["7", "1"]
+        with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None):
+            OperatorWindow.type_setting(window, 4, edit, "1")
         window.click_at.assert_called_with(4, 31, (20, 32))
-        self.assertEqual([("{HOME}+{END}1",), ("{TAB}",)],
+        self.assertEqual([("{HOME}+{END}1",), ("^a1",), ("{TAB}",)],
                          [entry.args for entry in window.keyboard.send_keys.call_args_list])
+
+    def test_save_tree_navigates_by_exact_drive_and_directory_components(self):
+        def node(handle, label, *children):
+            item = Mock(elem=handle)
+            item.text.return_value = label
+            item.children.return_value = list(children)
+            return item
+
+        folder = node(8, "1")
+        point = node(7, "POINT", node(9, "10"), folder)
+        drive = node(5, "DATA (D:)", node(6, "DATA", point))
+        desktop = node(1, "Desktop", node(2, "This PC", node(3, "Local Disk (C:)"), drive))
+        tree = Mock()
+        tree.roots.return_value = [desktop, node(10, "DATA (D:)")]
+        self.assertIs(folder, save_folder_item(tree, r"D:\DATA\POINT\1"))
+        with self.assertRaisesRegex(WorkflowError, "0 个候选"):
+            save_folder_item(tree, r"D:\DATA\POINT\11")
+
+    def test_foreground_accepts_the_observed_point_mode_owner_but_checks_enabled(self):
+        window = Mock(main=1)
+        window.gui.GetForegroundWindow.return_value = 2
+        window.gui.GetParent.return_value = 2
+        window.gui.GetClassName.return_value = "TModeSelectForm.UnicodeClass"
+        window.gui.IsWindowEnabled.return_value = True
+        OperatorWindow.check_foreground(window, 1)
+        window.gui.IsWindowEnabled.return_value = False
+        with self.assertRaisesRegex(WorkflowError, "目标启用=False"):
+            OperatorWindow.check_foreground(window, 1)
 
     def test_click_rejects_obscured_control(self):
         window = Mock()
@@ -128,7 +159,7 @@ class PointActionsTest(unittest.TestCase):
                 selected_names(text, expected)
 
     @patch("builtins.print")
-    def test_save_writes_checked_paths_for_all_spectra(self, _):
+    def test_save_selects_target_folder_and_restores_only_original_basenames(self, _):
         names = ["7973-1 1.spx", "7973-1 2.spx"]
         with tempfile.TemporaryDirectory() as folder:
             expected = export_directory(folder, "RB23001")
@@ -138,8 +169,8 @@ class PointActionsTest(unittest.TestCase):
             window.wrap.return_value.window_text.return_value = "Bruker Nano spectra (*.spx)"
             window.children.side_effect = ([12], [13])
             field = window.edit.return_value
-            paths = "".join(f'"{expected / name}"' for name in names)
-            field.window_text.side_effect = ('"7973-1 1.spx""7973-1 2.spx"', paths)
+            basenames = "".join(f'"{name}"' for name in names)
+            field.window_text.side_effect = (basenames, "", basenames)
             args = SimpleNamespace(pid=123, output_root=folder, material="RB23001", spectrum_name="7973-1",
                                    count=2, save_timeout=5, apply=True, flat_output=False)
 
@@ -150,7 +181,8 @@ class PointActionsTest(unittest.TestCase):
             window.click.side_effect = click
             with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()):
                 save_spectra(window, 4, args)
-            field.set_edit_text.assert_called_once_with(paths)
+            window.select_save_folder.assert_called_once_with(4, expected)
+            field.set_edit_text.assert_called_once_with(basenames)
             window.click.assert_called_once_with(4, "save-confirm")
 
     @patch("builtins.print")
@@ -201,11 +233,13 @@ class PointActionsTest(unittest.TestCase):
         window = Mock()
         window.result_grid.return_value = 2
         window.locate.return_value = (3, None)
-        window.gui.GetWindowRect.side_effect = {2: (5, 100, 600, 130), 3: (604, 8, 649, 130)}.__getitem__
+        window.gui.GetWindowRect.side_effect = {2: (606, 1280, 2121, 1367), 3: (2125, 516, 2170, 1371)}.__getitem__
         window.gui.WindowFromPoint.return_value = 3
         window.gui.GetDC.return_value = 1
+        window.running.return_value = False
         with (
-            patch("wd_xrf_helper.actions.find_red_cross", return_value=(626, 110)),
+            patch("wd_xrf_helper.actions.find_red_cross",
+                  side_effect=lambda _, x, y: (2145, 1296) if (x, y) == (2145, 1296) else None),
             patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
         ):
             window.get_pixel.return_value = 0xFFFFFFFF
@@ -213,7 +247,7 @@ class PointActionsTest(unittest.TestCase):
                 OperatorWindow.clear_results(window, 1)
             window.get_pixel.return_value = 0xEEEEEE
             OperatorWindow.clear_results(window, 1)
-        window.click_at.assert_called_with(1, 3, (626, 110))
+        window.click_at.assert_called_with(1, 3, (2145, 1296))
 
     def test_direct_directory_keeps_existing_files_and_requires_valid_spx_for_clear(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -11,7 +11,7 @@ from .actions import (
     EXPORT, SAVE, SAVE_TITLES, STAGE, OperatorWindow, calculate_stage_target, move_stage,
     planned_export_directory, save_spectra, verify_saved_spectra,
 )
-from .core import WorkflowError, decimal
+from .core import WorkflowError, decimal, identifier
 from .preset import FIRST_CYCLE_NUMBER, SETTINGS_CLASS, fill_fields, locate_fields, verify_fields
 from .watch_point import (
     SpectrumFiles, await_export, observe_cycle, spectrum_filenames, validate_point_options, wait_stable,
@@ -37,7 +37,9 @@ class ScanPlan:
 def plan_scan(args, total_distance=None):
     if args.first_number <= 0 or not args.spectrum_base:
         raise WorkflowError("起始点号必须为正数，谱名前缀不能为空")
-    start, next_x = calculate_stage_target(args.actual_x, args.step_x, args.x_min, args.x_max, args.max_step)
+    magnitude = abs(decimal(args.step_x))
+    step = magnitude if args.x_direction == "increase" else -magnitude
+    start, next_x = calculate_stage_target(args.actual_x, step, args.x_min, args.x_max, args.max_step)
     step = next_x - start
     moves = 1
     if total_distance is not None:
@@ -53,7 +55,8 @@ def plan_scan(args, total_distance=None):
     directory = planned_export_directory(args)
     if directory.resolve() != directory:
         raise WorkflowError("日期或料号目录通过链接重定向，请选择普通目录")
-    plan = ScanPlan(args.spectrum_base, args.first_number, start, step, moves, directory)
+    base = f"{identifier(args.material)}-{args.spectrum_base}" if args.flat_output else args.spectrum_base
+    plan = ScanPlan(base, args.first_number, start, step, moves, directory)
     if not decimal(args.x_min) <= plan.x_at(moves) <= decimal(args.x_max):
         raise WorkflowError("终点 X 超出现场确认的范围，请核对距离和步长方向")
     for index in (0, moves):
@@ -204,32 +207,37 @@ def acquire_and_save(window, args, name, directory, confirm=input):
 
 
 def prepare_settings(window, name, count, confirm=input):
-    try:
-        for write in (True, False):
-            dialog = window.popup(SETTINGS_CLASS) or open_popup(window, window.main, "settings", SETTINGS_CLASS)
-            controls = locate_fields(window.wrap(dialog))
-            fields = {label: window.edit(control.handle) for label, control in controls.items()}
-            if write:
-                fill_fields(fields, name, count, True, dialog, window.gui.GetForegroundWindow,
-                            report_manual_confirmation=False,
-                            type_value=lambda control, value: window.type_setting(dialog, control, value))
-            else:
-                # Reopen after OK to check the settings Bruker committed.
-                verify_fields(fields, name, count)
-            window.click(dialog, "settings-ok")
-            await_point_mode(window, SETTINGS_CLASS)
-        print(f"{name} 采集设置已提交并重新核对，Number={FIRST_CYCLE_NUMBER}。", flush=True)
-    except Exception as exc:
-        manual_step(f"{name} 采集设置",
-                    "请在 Bruker 使用已打开的采集设置窗口，或通过 Acquire 旁的小三角打开。"
-                    f"确认循环采集和自动编号已启用，设置 Name={name}、Count={count}、"
-                    f"手动键入 Number={FIRST_CYCLE_NUMBER}，按 Tab 后点 OK。"
-                    "重新打开核对这三项，正确后点 OK 返回主窗口。",
-                    confirm, lambda: await_point_mode(window, SETTINGS_CLASS), error=exc)
-        focus_bruker(10)
+    for attempt in range(2):
+        try:
+            for write in (True, False):
+                dialog = window.popup(SETTINGS_CLASS) or open_popup(window, window.main, "settings", SETTINGS_CLASS)
+                controls = locate_fields(window.wrap(dialog))
+                fields = {label: window.edit(control.handle) for label, control in controls.items()}
+                if write:
+                    fill_fields(fields, name, count, True, dialog, window.gui.GetForegroundWindow,
+                                report_manual_confirmation=False,
+                                type_value=lambda control, value: window.type_setting(dialog, control, value))
+                else:
+                    verify_fields(fields, name, count)
+                window.click(dialog, "settings-ok")
+                await_point_mode(window, SETTINGS_CLASS)
+        except Exception as exc:
+            error = exc
+            if attempt == 0:
+                print(f"{name} 采集设置未通过，自动重试一次：{exc}", flush=True)
+        else:
+            print(f"{name} 采集设置已提交并重新核对，Number={FIRST_CYCLE_NUMBER}。", flush=True)
+            return
+    manual_step(f"{name} 采集设置",
+                "请在 Bruker 使用已打开的采集设置窗口，或通过 Acquire 旁的小三角打开。"
+                f"确认循环采集和自动编号已启用，设置 Name={name}、Count={count}、"
+                f"手动键入 Number={FIRST_CYCLE_NUMBER}，按 Tab 后点 OK。"
+                "重新打开核对这三项，正确后点 OK 返回主窗口。",
+                confirm, lambda: await_point_mode(window, SETTINGS_CLASS), error=error)
+    focus_bruker(10)
 
 
-def clear_between_points(window, args, directory, name, confirm, *, files=None):
+def clear_saved_results(window, args, directory, name, confirm, *, files=None):
     files = files or SpectrumFiles(directory, name, args.count)
     try:
         verify_saved_spectra(directory, name, args.count, first_number=files.first_number)
@@ -240,9 +248,10 @@ def clear_between_points(window, args, directory, name, confirm, *, files=None):
     error = None
     if not args.manual_save and not args.manual_clear:
         try:
+            window.restore_main_focus()
             window.clear_results(window.main)
             await_point_mode(window)
-            print("本点光谱列表已清空，准备换点。", flush=True)
+            print(f"{name} 已保存并核验，光谱列表已清空。", flush=True)
             return
         except Exception as exc:
             error = exc
@@ -305,12 +314,11 @@ def execute_scan(window, args, plan, confirm=input):
         name = plan.name_at(index)
         print(f"测点 {index + 1}/{plan.moves + 1}：{name}，计划 X={plan.x_at(index):.3f} mm。", flush=True)
         if index:
-            previous_name = plan.name_at(index - 1)
-            clear_between_points(window, args, plan.directory, previous_name, confirm, files=saved)
-            print(f"{previous_name} 已保存并核验，准备移动到 {name}。", flush=True)
-            actual_x = position_next_point(window, args, plan.x_at(index - 1), actual_x, plan.x_at(index), confirm)
+            motion = Namespace(**(vars(args) | {"step_x": plan.step_x}))
+            actual_x = position_next_point(window, motion, plan.x_at(index - 1), actual_x, plan.x_at(index), confirm)
         prepare_settings(window, name, args.count, confirm)
         saved = acquire_and_save(window, args, name, plan.directory, confirm)
+        clear_saved_results(window, args, plan.directory, name, confirm, files=saved)
 
     print(f"全部 {plan.moves + 1} 点已保存并核验，结果目录：{plan.directory}", flush=True)
 

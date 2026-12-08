@@ -7,7 +7,7 @@ from unittest.mock import Mock, call, patch
 
 from wd_xrf_helper.core import WorkflowError
 from wd_xrf_helper.run_two import (
-    acquire_and_save, clear_between_points, execute_scan, plan_scan, position_next_point, prepare_settings,
+    acquire_and_save, clear_saved_results, execute_scan, plan_scan, position_next_point, prepare_settings,
 )
 from wd_xrf_helper.watch_point import spectrum_filenames
 
@@ -19,7 +19,8 @@ class TwoPointTest(unittest.TestCase):
         self.args = Namespace(pid=42, output_root=Path(root.name), material="RB23001",
                               spectrum_base="7973", first_number=1, count=3, cycle_timeout=60,
                               save_timeout=60, actual_x="118.872", step_x="0.5", x_min="118",
-                              x_max="120", max_step="0.5", apply=True, manual_save=False, manual_clear=False, flat_output=False)
+                              x_max="120", max_step="0.5", apply=True, manual_save=False, manual_clear=False,
+                              flat_output=False, x_direction="increase")
         self.plan = plan_scan(self.args)
         self.window = Mock()
         self.window.running.return_value = False
@@ -35,7 +36,7 @@ class TwoPointTest(unittest.TestCase):
             patch("wd_xrf_helper.run_two.open_popup", self.sequence.open_stage),
             patch("wd_xrf_helper.run_two.move_stage", self.sequence.move),
             patch("wd_xrf_helper.run_two.prepare_settings", self.sequence.settings),
-            patch("wd_xrf_helper.run_two.clear_between_points", self.sequence.clear),
+            patch("wd_xrf_helper.run_two.clear_saved_results", self.sequence.clear),
             patch("wd_xrf_helper.run_two.await_point_mode"),
         ):
             execute_scan(self.window, self.args, self.plan, self.sequence.operator_input)
@@ -44,7 +45,7 @@ class TwoPointTest(unittest.TestCase):
         self.execute()
         self.assertEqual(
             ["focus", "settings", "acquire_and_save", "clear", "open_stage", "move",
-             "operator_input", "focus", "settings", "acquire_and_save"],
+             "operator_input", "focus", "settings", "acquire_and_save", "clear"],
             [call[0] for call in self.sequence.mock_calls])
         self.assertEqual(["7973-1", "7973-2"],
                          [call.args[1] for call in self.sequence.settings.call_args_list])
@@ -140,13 +141,13 @@ class TwoPointTest(unittest.TestCase):
         self.plan.directory.mkdir(parents=True)
         self.sequence.operator_input.return_value = "STOP"
         with self.assertRaisesRegex(WorkflowError, "已停止"):
-            clear_between_points(self.window, self.args, self.plan.directory, "7973-1",
-                                 self.sequence.operator_input)
+            clear_saved_results(self.window, self.args, self.plan.directory, "7973-1",
+                                self.sequence.operator_input)
         self.window.clear_results.assert_not_called()
 
     def test_distance_plans_start_and_endpoint_and_can_move_backwards(self):
         self.args.x_min = "117"
-        self.args.step_x = "-0.5"
+        self.args.x_direction = "decrease"
         plan = plan_scan(self.args, "1.5")
         self.assertEqual(3, plan.moves)
         self.assertEqual(["7973-1", "7973-2", "7973-3", "7973-4"],
@@ -183,8 +184,25 @@ class TwoPointTest(unittest.TestCase):
                          [call.kwargs["verified_x"] for call in moves])
         self.assertEqual(["7973-1", "7973-2", "7973-3", "7973-4"],
                          [call.args[2] for call in self.sequence.acquire_and_save.call_args_list])
-        self.assertEqual(["7973-1", "7973-2", "7973-3"],
+        self.assertEqual(["7973-1", "7973-2", "7973-3", "7973-4"],
                          [call.args[3] for call in self.sequence.clear.call_args_list])
+
+    def test_flat_scan_decreases_x_and_uses_material_for_filename_and_embedded_name(self):
+        self.args.x_min = "117"
+        self.args.x_direction = "decrease"
+        self.args.flat_output = True
+        self.plan = plan_scan(self.args)
+        self.sequence.operator_input.return_value = "118.37"
+        self.execute()
+        self.assertEqual(Decimal("-0.500"), self.sequence.move.call_args.args[2].step_x)
+        self.assertEqual(self.args.output_root, self.plan.directory)
+        self.assertEqual(["RB23001-7973-1", "RB23001-7973-2"],
+                         [item.args[1] for item in self.sequence.settings.call_args_list])
+        self.assertEqual(["RB23001-7973-1", "RB23001-7973-2"],
+                         [item.args[3] for item in self.sequence.clear.call_args_list])
+        (self.plan.directory / "RB23001-7973-2 1.spx").touch()
+        with self.assertRaisesRegex(WorkflowError, "已有"):
+            plan_scan(self.args)
 
     def test_point_number_and_cycle_number_are_separate_for_both_modes(self):
         self.args.x_max = "122"
@@ -209,15 +227,15 @@ class TwoPointTest(unittest.TestCase):
         self.window.popup.return_value = None
         self.sequence.operator_input.return_value = "STOP"
         with (
-            patch("wd_xrf_helper.run_two.open_popup", side_effect=(21, 22)),
+            patch("wd_xrf_helper.run_two.open_popup", side_effect=(21, 22, 23, 24)),
             patch("wd_xrf_helper.run_two.locate_fields", return_value=handles),
             patch("wd_xrf_helper.run_two.fill_fields") as fill,
             patch("wd_xrf_helper.run_two.wait_stable", return_value=True),
         ):
             with self.assertRaisesRegex(WorkflowError, "已停止"):
                 prepare_settings(self.window, "7973-2", 3, self.sequence.operator_input)
-        fill.assert_called_once()
-        self.assertEqual([call(21, "settings-ok")], self.window.click.call_args_list)
+        self.assertEqual(2, fill.call_count)
+        self.assertEqual([call(21, "settings-ok"), call(23, "settings-ok")], self.window.click.call_args_list)
         self.sequence.operator_input.assert_called_once()
         self.assertTrue(any("Number" in message and "读回 '4'" in message
                             for entry in emit.call_args_list for message in entry.args))
@@ -237,10 +255,25 @@ class TwoPointTest(unittest.TestCase):
         ):
             prepare_settings(self.window, "7973-3", 3, self.sequence.operator_input)
         open_settings.assert_not_called()
-        fill.assert_called_once()
-        self.window.click.assert_called_once_with(21, "settings-ok")
+        self.assertEqual(2, fill.call_count)
+        self.assertEqual([call(21, "settings-ok"), call(21, "settings-ok")], self.window.click.call_args_list)
         self.assertEqual(2, idle.call_count)
         focus.assert_called_once_with(10)
+
+    @patch("builtins.print")
+    def test_settings_commit_mismatch_gets_one_automatic_retry(self, _):
+        with (
+            patch("wd_xrf_helper.run_two.open_popup", side_effect=[21, 22, 23, 24]),
+            patch("wd_xrf_helper.run_two.locate_fields", return_value={}),
+            patch("wd_xrf_helper.run_two.fill_fields") as fill,
+            patch("wd_xrf_helper.run_two.verify_fields", side_effect=[WorkflowError("Number 读回为 7"), None]),
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+        ):
+            prepare_settings(self.window, "7973-3", 3, self.sequence.operator_input)
+        self.assertEqual(2, fill.call_count)
+        self.assertEqual([call(21, "settings-ok"), call(23, "settings-ok"), call(24, "settings-ok")],
+                         self.window.click.call_args_list)
+        self.sequence.operator_input.assert_not_called()
 
     @patch("builtins.print")
     def test_uncertain_acquire_does_not_click_twice_and_manual_save_can_fill_missing_files(self, _):
@@ -306,8 +339,8 @@ class TwoPointTest(unittest.TestCase):
             files = acquire_and_save(self.window, self.args, "7973-1", self.plan.directory,
                                      self.sequence.operator_input)
             self.assertEqual(4, files.first_number)
-            clear_between_points(self.window, self.args, self.plan.directory, "7973-1",
-                                 self.sequence.operator_input, files=files)
+            clear_saved_results(self.window, self.args, self.plan.directory, "7973-1",
+                                self.sequence.operator_input, files=files)
         self.assertEqual(3, self.sequence.operator_input.call_count)
         self.window.clear_results.assert_called_once_with(self.window.main)
         self.assertEqual(set(shifted), {path.name for path in self.plan.directory.iterdir()})

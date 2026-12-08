@@ -3,7 +3,7 @@
 import ctypes
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -19,6 +19,8 @@ SAVE_TITLES = ("SAVE", "SAVE SPECTRUM")
 EXPORT = "TSpectrumExportImportMenuForm.UnicodeClass"
 RESULT_GRID = ("TRTMultiGrid.UnicodeClass", "TScrollGridFrame", "TPanel",
                "TPanel", "TPanel", "TSpectrumMeasureFrame")
+DESKTOP_LABELS = {"desktop", "桌面"}
+COMPUTER_LABELS = {"this pc", "computer", "my computer", "此电脑", "计算机"}
 
 
 @dataclass(frozen=True)
@@ -73,15 +75,45 @@ def popup_panel_point(action, rect, parent):
     return None
 
 
+def save_folder_item(tree, directory):
+    drive, *parts = PureWindowsPath(directory).parts
+    if not re.fullmatch(r"[A-Za-z]:\\", drive):
+        raise WorkflowError("保存窗口仅支持按本地盘符选择目录")
+    drive = drive[:2].casefold()
+    roots = tree.roots()
+    desktop_items = []
+    for node in roots:
+        if node.text().strip().casefold() in DESKTOP_LABELS:
+            node.expand()
+            desktop_items.extend(node.children())
+    top = {node.elem: node for node in roots + desktop_items}
+    computers = [node for node in top.values() if node.text().strip().casefold() in COMPUTER_LABELS]
+    if computers:
+        computer = unique(computers, "保存窗口的此电脑节点")
+        computer.expand()
+        drives = computer.children()
+    else:
+        drives = top.values()
+    disk = re.compile(rf"(?:^|\(){re.escape(drive)}(?:\)$|$)", re.I)
+    item = unique([node for node in drives if disk.search(node.text().strip())], f"保存窗口的 {drive.upper()} 盘")
+    for part in parts:
+        item.expand()
+        item = unique([node for node in item.children() if node.text().strip().casefold() == part.casefold()],
+                      f"保存窗口目录 {part!r}")
+    return item
+
+
 class OperatorWindow(PointModeWindow):
     def __init__(self, pid):
         # Initialize DPI handling the same way as the original Win32 probe.
-        from pywinauto import keyboard, mouse, win32functions, win32structures
+        from pywinauto import keyboard, mouse, win32defines, win32functions, win32structures
+        from pywinauto.controls.common_controls import TreeViewWrapper
         from pywinauto.controls.hwndwrapper import HwndWrapper
         from pywinauto.controls.win32_controls import EditWrapper
 
         self.keyboard = keyboard
         self.mouse = mouse
+        self.win32defines = win32defines
         self.win32functions = win32functions
         self.win32structures = win32structures
         self.get_pixel = ctypes.WinDLL("gdi32").GetPixel
@@ -89,6 +121,7 @@ class OperatorWindow(PointModeWindow):
         self.get_pixel.restype = ctypes.c_uint
         self.edit = EditWrapper
         self.wrap = HwndWrapper
+        self.tree = TreeViewWrapper
         super().__init__(pid)
 
     def popup(self, class_name, titles=()):
@@ -166,8 +199,34 @@ class OperatorWindow(PointModeWindow):
         foreground = self.gui.GetForegroundWindow()
         owned_menu = (foreground == self.main and self.gui.GetClassName(root) == EXPORT
                       and self.gui.GetParent(root) == self.main)
-        if (foreground != root and not owned_menu) or not self.gui.IsWindowEnabled(root):
-            raise WorkflowError("目标 Bruker 窗口不在前台或当前禁用")
+        main_owner = (root == self.main and foreground and foreground == self.gui.GetParent(root)
+                      and self.gui.GetClassName(foreground) == "TModeSelectForm.UnicodeClass")
+        enabled = self.gui.IsWindowEnabled(root)
+        if (foreground != root and not (owned_menu or main_owner)) or not enabled:
+            kind = self.gui.GetClassName(foreground) if foreground else "无"
+            raise WorkflowError(f"目标 Bruker 窗口不在前台或当前禁用（前台={kind}，目标启用={bool(enabled)}）")
+
+    def restore_main_focus(self):
+        try:
+            self.check_foreground(self.main)
+            return
+        except WorkflowError:
+            if self.running() or not self.gui.IsWindowEnabled(self.main) or not self.gui.IsWindowVisible(self.main):
+                raise
+        try:
+            self.gui.SetForegroundWindow(self.main)
+        except self.win_error:
+            pass
+
+        def ready():
+            try:
+                self.check_foreground(self.main)
+                return True
+            except WorkflowError:
+                return False
+
+        if wait_stable(ready, 3, 0.3) is None:
+            self.check_foreground(self.main)
 
     def result_grid(self, root):
         grids = [handle for handle in self.children(root, RESULT_GRID[0])
@@ -198,16 +257,26 @@ class OperatorWindow(PointModeWindow):
 
     def type_setting(self, root, control, value):
         left, top, right, bottom = self.gui.GetWindowRect(control.handle)
-        self.click_at(root, control.handle, (left + min(10, (right - left) // 2), (top + bottom) // 2))
-        self.check_foreground(root)
-        if not self.has_focus(control.handle):
+        point = (left + min(10, (right - left) // 2), (top + bottom) // 2)
+
+        def focused():
+            self.check_foreground(root)
+            return self.has_focus(control.handle)
+
+        for select in ("{HOME}+{END}", "^a"):
+            self.click_at(root, control.handle, point)
+            if wait_stable(focused, 1, 0.1) is None:
+                continue
+            # Let the Delphi edit receive normal keyboard and focus events.
+            self.keyboard.send_keys(select + value, vk_packet=False)
+            if wait_stable(lambda: focused() and control.window_text() == value, 1.5, 0.1):
+                if not focused():
+                    raise WorkflowError("采集设置输入框失去焦点，未发送 Tab")
+                self.keyboard.send_keys("{TAB}")
+                return
+        if not focused():
             raise WorkflowError("采集设置输入框未取得焦点")
-        # Normal edit and focus events commit Delphi spin-edit values.
-        self.keyboard.send_keys("{HOME}+{END}" + value, vk_packet=False)
-        self.check_foreground(root)
-        if not self.has_focus(control.handle) or control.window_text() != value:
-            raise WorkflowError(f"采集设置键入后未读到 {value!r}")
-        self.keyboard.send_keys("{TAB}")
+        raise WorkflowError(f"采集设置键入后未读到 {value!r}，最后读到 {control.window_text()!r}")
 
     def select_results(self, root):
         grid, point = self.result_row(root)
@@ -240,20 +309,24 @@ class OperatorWindow(PointModeWindow):
             raise WorkflowError("红色 × 所在区域与现场布局不一致")
         dc = self.gui.GetDC(0)
         try:
-            point = find_red_cross(lambda x, y: self.get_pixel(int(dc), x, y),
-                                   panel_left + 22, top + 10)
+            pixel = lambda x, y: self.get_pixel(int(dc), x, y)
+            centers = ((panel_left + 22, top + 10), (panel_left + 20, panel_bottom - 75))
+            hits = {point for x, y in centers if (point := find_red_cross(pixel, x, y))}
         finally:
             self.gui.ReleaseDC(0, dc)
-        if point is None:
-            raise WorkflowError("未唯一识别到结果列表右侧的红色 ×")
+        if not hits or any(abs(x - a) > 3 or abs(y - b) > 3 for x, y in hits for a, b in hits):
+            raise WorkflowError(f"未唯一识别到结果列表右侧的红色 ×（结果顶部={top}，右栏底部={panel_bottom}）")
+        point = min(hits)
         self.click_at(root, panel, point)
         # Check the icon in its normal state, after moving off the hover area.
         self.mouse.move(coords=(point[0] - 45, point[1]))
 
         def cleared():
-            self.check_foreground(root)
+            if not self.gui.IsWindowEnabled(root) or self.running():
+                return False
             if not self.result_grid(root):
                 return True
+            self.check_foreground(root)
             if self.gui.WindowFromPoint(point) != panel:
                 return False
             dc = self.gui.GetDC(0)
@@ -267,6 +340,28 @@ class OperatorWindow(PointModeWindow):
 
         if wait_stable(cleared, 3, 0.5) is None:
             raise WorkflowError("点击红色 × 后未能确认列表清空")
+
+    def select_save_folder(self, root, directory):
+        self.check_foreground(root)
+        handle = unique(self.children(root, "TShellTreeView"), "保存窗口目录树")
+        tree = self.tree(handle)
+        item = save_folder_item(tree, directory)
+        messages = self.win32defines
+        item.ensure_visible()
+        rect = item.client_rect()
+        if rect is None:
+            raise WorkflowError(f"保存窗口目录不可见：{directory}")
+        _, _, width, height = self.gui.GetClientRect(handle)
+        left, right = max(0, rect.left), min(width, rect.right)
+        top, bottom = max(0, rect.top), min(height, rect.bottom)
+        if left >= right or top >= bottom:
+            raise WorkflowError(f"保存窗口目录被遮挡：{directory}")
+        point = self.gui.ClientToScreen(handle, ((left + right) // 2, (top + bottom) // 2))
+        self.click_at(root, handle, point)
+        if wait_stable(lambda: tree.send_message(messages.TVM_GETNEXTITEM, messages.TVGN_CARET) == item.elem,
+                       4, 0.5) is None:
+            raise WorkflowError(f"保存窗口未确认选中目录 {directory}")
+        self.check_foreground(root)
 
     def click(self, root, action):
         # The custom popup may become visible just before Delphi lays out its inner panel.
@@ -445,14 +540,13 @@ def save_spectra(window, root, args, *, directory=None):
     directory.mkdir(parents=True, exist_ok=True)
     files = SpectrumFiles(directory, args.spectrum_name, args.count)
     files.verify_empty()
-    if len(names) == 1:
-        paths = str(directory / names[0])
-    else:
-        # Keep the separators used by this version of Bruker's multi-file field.
-        paths = re.sub(r'"([^"]+)"', lambda match: f'"{directory / match[1]}"', original_names)
-    field.set_edit_text(paths)
-    if field.window_text().strip() != paths:
-        raise WorkflowError("保存路径未完整写入，可能超过对话框容量，未点击保存")
+    window.select_save_folder(root, directory)
+    # Some versions reset this field when the folder selection changes.
+    if field.window_text().strip() != original_names:
+        field.set_edit_text(original_names)
+    # The filename field only accepts basenames. Check the selected group again after navigating.
+    selected_names(field.window_text(), expected)
+    files.verify_empty()
     window.click(root, "save-confirm")
 
     def saved():
