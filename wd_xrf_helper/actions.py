@@ -6,9 +6,9 @@ from datetime import date
 from pathlib import Path, PureWindowsPath
 import re
 import time
-import xml.etree.ElementTree as ET
 
 from .core import WorkflowError, decimal, identifier
+from .exports import find_point_directory, move_saved_group, verify_saved_spectra
 from .preset import SETTINGS_CLASS, unique
 from .watch_point import PointModeWindow, SpectrumFiles, spectrum_filenames, validate_point_options, wait_stable
 
@@ -40,11 +40,13 @@ ANCHORS = {
     "stage-go": Anchor(("TPanel", "TPanel", "TPanel", STAGE), (357, 317), (440, 440), (525, 525)),
     "stage-close": Anchor(("TPanel", "TPanel", STAGE), (229, 36), (453, 453), (63, 63)),
     "export-arrow": Anchor(("TPanel", "TSpectrumMeasureFrame"), (9, 54), (45, 45), (823, 855)),
-    "save-confirm": Anchor(("TPanel", "TPanel", "TPanel", "TPanel", SAVE),
-                           (158, 51), (273, 273), (163, 163)),
 }
 
-POPUP_PANELS = {"settings-ok": ("TPanel", "TPanel", SETTINGS_CLASS), "export-save": ("TPanel", EXPORT)}
+POPUP_PANELS = {
+    "settings-ok": ("TPanel", "TPanel", SETTINGS_CLASS),
+    "export-save": ("TPanel", EXPORT),
+    "save-confirm": ("TPanel", "TPanel", "TPanel", "TPanel", SAVE),
+}
 
 def anchor_point(anchor, rect):
     left, top, right, bottom = rect
@@ -61,6 +63,11 @@ def popup_panel_point(action, rect, parent):
     left, top, right, bottom = rect
     p_left, p_top, p_right, p_bottom = parent
     width, height = right - left, bottom - top
+    if action == "save-confirm":
+        if (250 <= width <= 300 and 145 <= height <= 180 and
+                2 <= p_right - right <= 18 and 2 <= p_bottom - bottom <= 18):
+            return right - 85, bottom - 110
+        return None
     if not (width > 0 and height > 0 and p_top <= top
             and 0 <= left - p_left <= 8 and 0 <= p_right - right <= 8
             and 0 <= p_bottom - bottom <= 8):
@@ -129,7 +136,7 @@ class OperatorWindow(PointModeWindow):
 
         def collect(handle, _):
             if (self.gui.IsWindowVisible(handle)
-                    and self.gui.GetClassName(handle) == class_name
+                    and (class_name is None or self.gui.GetClassName(handle) == class_name)
                     and self.process.GetWindowThreadProcessId(handle)[1] == self.pid
                     and (not titles or self.gui.GetWindowText(handle).strip().upper() in titles)):
                 found.append(handle)
@@ -171,7 +178,7 @@ class OperatorWindow(PointModeWindow):
                 if anchor:
                     point = anchor_point(anchor, rect)
                 else:
-                    parent = self.gui.GetWindowRect(self.gui.GetParent(handle))
+                    parent = self.gui.GetWindowRect(root if action == "save-confirm" else self.gui.GetParent(handle))
                     point = popup_panel_point(action, rect, parent)
                 if point is not None:
                     candidates.append((handle, point))
@@ -180,14 +187,20 @@ class OperatorWindow(PointModeWindow):
             left, top, right, bottom = self.gui.GetWindowRect(root)
             if action == "settings-ok":
                 guess = (left + round((right - left) * 0.43), bottom - round((bottom - top) * 0.026))
-            else:
+            elif action == "export-save":
                 guess = (left + round((right - left) * 0.22), top + round((bottom - top) * 0.18))
+            else:
+                guess = (right - 93, bottom - 118)
             handle = self.gui.WindowFromPoint(guess)
             if self.match_lineage(handle, lineage):
                 parent = self.gui.GetParent(handle)
-                if (parent if action == "export-save" else self.gui.GetParent(parent)) == root:
+                ancestor = handle
+                for _ in lineage[1:]:
+                    ancestor = self.gui.GetParent(ancestor)
+                if ancestor == root:
                     rect = self.gui.GetWindowRect(handle)
-                    point = popup_panel_point(action, rect, self.gui.GetWindowRect(parent))
+                    point = popup_panel_point(action, rect, self.gui.GetWindowRect(
+                        root if action == "save-confirm" else parent))
                     if point is not None:
                         candidates.append((handle, point))
         label = f"{action} 的布局锚点"
@@ -347,6 +360,8 @@ class OperatorWindow(PointModeWindow):
         tree = self.tree(handle)
         item = save_folder_item(tree, directory)
         messages = self.win32defines
+        if tree.send_message(messages.TVM_GETNEXTITEM, messages.TVGN_CARET) == item.elem:
+            return
         item.ensure_visible()
         rect = item.client_rect()
         if rect is None:
@@ -406,6 +421,27 @@ class OperatorWindow(PointModeWindow):
             raise WorkflowError("载台 X/Y/Z 布局与日志不一致")
         return [self.edit(handle) for handle in fields]
 
+    def stage_position(self):
+        # Read the device status row. The editable Stage dialog shows the requested position.
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        handle, _ = self.locate(self.main, "stage-open")
+        grid = UIAWrapper(UIAElementInfo(handle))
+        coordinates = set()
+        for row in grid.children()[:12]:
+            if row.element_info.control_type in ("Edit", "Spinner"):
+                continue
+            text = " ".join([row.window_text(), *(cell.window_text() for cell in row.children()
+                            if cell.element_info.control_type in ("Text", "DataItem", "Custom"))])
+            if match := re.search(
+                r"\bX\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*(?:mm)?\s*"
+                r"Y\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*(?:mm)?\s*"
+                r"Z\s*[:=]\s*(-?\d+(?:\.\d+)?)", text, re.I
+            ):
+                coordinates.add(tuple(map(decimal, match.groups())))
+        return coordinates.pop() if len(coordinates) == 1 else None
+
 
 def is_red(value):
     return value != 0xFFFFFFFF and (value & 255) > 175 and (
@@ -428,12 +464,16 @@ def find_red_cross(pixel, guess_x, guess_y):
 
 
 def calculate_stage_target(current, step, minimum, maximum, max_step):
-    start, advance, low, high, limit = map(decimal, (current, step, minimum, maximum, max_step))
+    start, advance, limit = map(decimal, (current, step, max_step))
     target = start + advance
-    if low >= high or limit <= 0 or not advance or abs(advance) > limit:
-        raise WorkflowError("X 步长为零、超过单次上限，或 X 范围无效")
-    if not (low <= start <= high and low <= target <= high):
-        raise WorkflowError("当前位置或目标超出现场确认的 X 范围")
+    if limit <= 0 or not advance or abs(advance) > limit:
+        raise WorkflowError("X 步长为零或超过单次上限")
+    if (minimum is None) != (maximum is None):
+        raise WorkflowError("如需限制 X 范围，请同时提供上下限")
+    if minimum is not None:
+        low, high = map(decimal, (minimum, maximum))
+        if low >= high or not (low <= start <= high and low <= target <= high):
+            raise WorkflowError("当前位置或目标超出现场确认的 X 范围")
     if target != target.quantize(decimal("0.001")):
         raise WorkflowError("目标 X 无法按现场控件的三位小数设置")
     return start, target
@@ -449,7 +489,7 @@ def move_stage(window, root, args, *, verified_x=None):
     current_x = start if verified_x is None else verified_x
     if abs(displayed_x - current_x) > decimal("0.01"):
         raise WorkflowError("弹窗 X 与人工核对的当前实际 X 相差超过 0.01 mm")
-    if (not decimal(args.x_min) <= displayed_x <= decimal(args.x_max)
+    if ((args.x_min is not None and not decimal(args.x_min) <= displayed_x <= decimal(args.x_max))
             or abs(target - displayed_x) > decimal(args.max_step)):
         raise WorkflowError("按载台当前值计算的移动超出 X 范围或单次步长上限")
     print(f"载台 X：当前 {displayed_x} mm，计划 {target:.3f} mm，Y/Z = {initial[1]} / {initial[2]} mm。")
@@ -461,7 +501,7 @@ def move_stage(window, root, args, *, verified_x=None):
     if decimal(updated[0]) != target or updated[1:] != initial[1:]:
         raise WorkflowError("X 读回或 Y/Z 校验失败，未点击 Go!")
     window.click(root, "stage-go")
-    print("已点击一次 Go!。请在 Bruker 核对实际到位。")
+    print("已点击一次 Go!。等待实际到位确认。")
 
 
 def export_directory(prefix, material, today=None):
@@ -480,24 +520,6 @@ def planned_export_directory(args):
     if not root.is_dir():
         raise WorkflowError("保存目录必须是现有目录")
     return root
-
-
-def verify_saved_spectra(directory, name, count, *, first_number=1):
-    files = SpectrumFiles(directory, name, count, first_number=first_number)
-    files_found = files.current_files()
-    if files_found.keys() != files.expected:
-        raise WorkflowError(f"测点 {name} 的文件不完整，保留结果列表")
-    for path in files_found.values():
-        try:
-            root = ET.parse(path).getroot()
-        except (ET.ParseError, OSError) as exc:
-            raise WorkflowError(f"{path.name} 无法读成 SPX，保留结果列表") from exc
-        data = root.find("./ClassInstance[@Type='TRTSpectrum']")
-        if root.tag != "TRTSpectrum" or data is None or not (data.findtext("Channels") or "").strip():
-            raise WorkflowError(f"{path.name} 缺少 Bruker 光谱或通道数据，保留结果列表")
-        native_name = data.get("Name", "")
-        if native_name.casefold() != path.stem.casefold():
-            raise WorkflowError(f"{path.name} 的 SPX 内部谱名为 {native_name!r}，请按原谱名导出，保留结果列表")
 
 
 def selected_names(text, expected):
@@ -540,8 +562,19 @@ def save_spectra(window, root, args, *, directory=None):
     directory.mkdir(parents=True, exist_ok=True)
     files = SpectrumFiles(directory, args.spectrum_name, args.count)
     files.verify_empty()
-    window.select_save_folder(root, directory)
+    search_root = None
+    try:
+        window.select_save_folder(root, directory)
+    except Exception as exc:
+        if not getattr(args, "save_search_root", None):
+            raise
+        search_root = Path(args.save_search_root).resolve(strict=True)
+        if not search_root.is_dir():
+            raise WorkflowError("备用搜索路径必须是现有目录") from exc
+        find_point_directory(search_root, files, require_empty=True)
+        print(f"未能自动选目录（{exc}）。使用 Bruker 当前目录，保存后仅在 {search_root} 内归集本点文件。")
     # Some versions reset this field when the folder selection changes.
+    window.check_foreground(root)
     if field.window_text().strip() != original_names:
         field.set_edit_text(original_names)
     # The filename field only accepts basenames. Check the selected group again after navigating.
@@ -549,14 +582,27 @@ def save_spectra(window, root, args, *, directory=None):
     files.verify_empty()
     window.click(root, "save-confirm")
 
+    last_scan = float("-inf")
+    actual_files = files
+
     def saved():
+        nonlocal last_scan, actual_files
+        if window.popup(None, ("ERROR", "错误")):
+            raise WorkflowError("Bruker 保存弹出错误，请核对保存窗口")
         if (window.popup(SAVE, SAVE_TITLES)
                 or not window.gui.IsWindowEnabled(window.main)):
             return None
-        return files.snapshot()
+        if search_root is not None and time.monotonic() - last_scan >= 1:
+            found = find_point_directory(search_root, files)
+            actual_files = SpectrumFiles(found, files.name, files.count) if found else files
+            last_scan = time.monotonic()
+        return actual_files.snapshot()
 
     if wait_stable(saved, args.save_timeout, 2) is None:
         raise WorkflowError("未证实保存完成。请核对 Bruker 对话框和目标目录，再决定是否重试")
+    if search_root is not None and actual_files.directory != directory:
+        move_saved_group(actual_files.directory, files)
+        print(f"已从 {actual_files.directory} 归集到 {directory}。")
     print(f"已核对 {len(names)} 个新增、非空、稳定的 .spx 文件。")
 
 

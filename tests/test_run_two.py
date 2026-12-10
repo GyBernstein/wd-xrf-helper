@@ -7,8 +7,9 @@ from unittest.mock import Mock, call, patch
 
 from wd_xrf_helper.core import WorkflowError
 from wd_xrf_helper.run_two import (
-    acquire_and_save, clear_saved_results, execute_scan, plan_scan, position_next_point, prepare_settings,
+    acquire_and_save, clear_saved_results, execute_scan, plan_scan, position_next_point, prepare_settings, read_start_x,
 )
+from wd_xrf_helper.scan_dialog import scan_distance
 from wd_xrf_helper.watch_point import spectrum_filenames
 
 
@@ -65,6 +66,53 @@ class TwoPointTest(unittest.TestCase):
             self.execute()
         self.sequence.settings.assert_called_once_with(self.window, "7973-1", 3, self.sequence.operator_input)
         self.sequence.acquire_and_save.assert_called_once()
+
+    def test_dialog_distance_supports_count_or_distance_and_checks_both(self):
+        self.assertEqual(Decimal("10"), scan_distance("5", "", "3"))
+        self.assertEqual(Decimal("10"), scan_distance("5", "10", ""))
+        self.assertEqual(Decimal("10"), scan_distance("5", "10", "3"))
+        with self.assertRaises(WorkflowError):
+            scan_distance("5", "10", "4")
+        self.args.x_min = self.args.x_max = self.args.max_step = None
+        self.assertEqual(2, plan_scan(self.args, "1.0").moves)
+
+    @patch("builtins.print")
+    def test_first_x_uses_fresh_stage_dialog_without_writing_a_target(self, _):
+        field = Mock()
+        field.window_text.return_value = "118.872"
+        self.window.popup.return_value = 40
+        self.window.stage_fields.return_value = [field]
+        with (
+            patch("wd_xrf_helper.run_two.open_popup", return_value=41) as opened,
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read()),
+        ):
+            self.assertEqual(Decimal("118.872"), read_start_x(self.window, self.sequence.operator_input))
+        opened.assert_called_once()
+        self.assertEqual([call(40, "stage-close"), call(41, "stage-close")], self.window.click.call_args_list)
+        field.set_edit_text.assert_not_called()
+        self.sequence.operator_input.assert_not_called()
+
+    @patch("builtins.print")
+    def test_stage_can_use_independent_stable_position_without_prompt(self, _):
+        self.args.auto_position = True
+        self.window.popup.return_value = 44
+        self.window.stage_position.side_effect = [
+            (Decimal("118.87"), Decimal("3"), Decimal("4")),
+            (Decimal("119.37"), Decimal("3"), Decimal("4")),
+        ]
+        with (
+            patch("wd_xrf_helper.run_two.open_popup", return_value=44),
+            patch("wd_xrf_helper.run_two.move_stage") as move,
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read()),
+        ):
+            self.assertEqual(Decimal("119.37"), position_next_point(
+                self.window, self.args, self.plan.start_x, self.plan.start_x, self.plan.x_at(1),
+                self.sequence.operator_input))
+        move.assert_called_once()
+        self.window.click.assert_called_once_with(44, "stage-close")
+        self.sequence.operator_input.assert_not_called()
 
     def test_stage_failure_resumes_only_after_confirmed_position_and_does_not_retry_move(self):
         self.sequence.move.side_effect = WorkflowError("未确认 Go!")

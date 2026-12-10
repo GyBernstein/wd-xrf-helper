@@ -198,23 +198,30 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 ## 按总距离测量
 
-操作员在 Bruker 的 POINT MODE 手动将载台定位到首点，读取实际 X。用 `--actual-x` 记录首点坐标，用 `--step-x` 指定每步移动量，用 `--distance-mm` 指定首点到终点的总距离。程序从当前位置测首点。每点保存并核验后清空结果区，末点清空后结束。
+先在 Bruker 的 POINT MODE 手动定位首点并确认样品移动路径，再从 PowerShell 打开参数窗口。
+
+```powershell
+.\.venv\Scripts\python.exe -m wd_xrf_helper scan-ui
+```
+
+填写料号、保存目录、步长、起始文件编号、谱名基名和每点采集次数。总测量距离、测量点数可任选一项，也可同时填写并核对一致性。测量点数包含首点。工具会自动填写唯一可见的 Bruker POINT MODE 的 PID。点击执行后，它打开 Stage 读首点 X，计算整段轨迹，从首点开始测量。每个点保存并核验后清空结果区，末点清空后结束。
+
+保存时优先选定目标目录并点击右下角 Save。目录树定位失败时，参数窗口默认允许在现有的 `D:\DATA` 下归集。程序先检查搜索范围内有无本点同名文件，再用 Bruker 当前目录保存。只有找到来自同一目录的完整新光谱组，且能核对文件名、编号及 SPX 内容时，才会移入指定目录。出现重名、组不完整、保存弹错或当前目录超出搜索范围时，按 PowerShell 提示人工处理。命令行可用 `--save-search-root 'D:\DATA'` 启用这一备用流程。
 
 例如首点 X=180.829 mm，步长 5 mm，总距离 15 mm，计划坐标依次为 180.829、175.829、170.829、165.829 mm。共移动 3 次，采集 4 个点。两种自动测量都默认每次从当前计划坐标减去步长绝对值。确需逐步增加 X 时加 `--x-direction increase`。总距离是正数，必须能被步长整除，且终点须在现场确认的 X 范围内。单步 `point-action stage-go` 使用带正负号的步长。
 
-先按下面命令预览。PID、X 范围、单次步长上限和全部示例数值请按现场填写，起始点号应避开已有文件。
+也可沿用命令行。预览时提供 `--actual-x`。实际执行时可省略它，程序会从 Stage 读取首点 X。两条自动测量命令都允许省略 `--x-min`、`--x-max` 和 `--max-step`。需要额外限制 X 范围时，同时提供上下限。
 
 ```powershell
 $brukerPid = 15848
 $scanArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-output',
               '--material', 'RB23001', '--spectrum-base', '7973', '--first-number', '3', '--count', '3',
-              '--actual-x', '180.829', '--step-x', '5', '--distance-mm', '15',
-              '--x-min', '165', '--x-max', '200', '--max-step', '5')
-.\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs
+              '--step-x', '5', '--distance-mm', '15', '--save-search-root', 'D:\DATA')
+.\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs --actual-x 180.829
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs --apply
 ```
 
-预览会显示起终点、移动次数、测点数和保存目录。执行后每次移动仍由操作员输入主界面的实际 X 确认到位，随后由程序关闭 Stage。这个读数仅用于核验，后续计划坐标始终从首点 X 和步数计算。若无法自动确认结果列表已清空，按提示核对后输入 `CLEAR`。`--manual-save` 和 `--manual-clear` 可用于现场试跑。
+预览会显示起终点、移动次数、测点数和保存目录。执行时，程序尝试从主界面 Stage 状态行读取独立的 X/Y/Z。稳定读到目标 X 且 Y/Z 保持时，工具关闭 Stage 并继续。状态行无法读取或位置不符时，按提示核对实际 X。加 `--manual-position` 可始终由操作员确认到位。后续计划坐标从首点 X 和步数计算。若无法自动确认结果列表已清空，核对后输入 `CLEAR`。
 
 ## 两点串联试跑
 
@@ -233,7 +240,7 @@ $twoArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat-
 
 1. 程序自动确认首点的采集设置，点击 Acquire 并等待整组结束，再点击一条结果、按 `Ctrl+A`、打开保存对话框并校验本点谱名。
 2. 工具确认首点文件可读、谱名匹配且有通道数据后，才尝试点击结果列表右侧的红色 ×。若文件核验失败，保留结果并等待人工处理。若无法确认列表已清空，按提示人工核对或清空，输入 `CLEAR` 后才移动。
-3. 工具只移动 X。操作员确认载台停止和 Y/Z 正常，输入主界面实际 X。通过校验后，程序关闭 Stage，再设置第二点、采集、保存、核验并清空结果区。
+3. 工具只调整 X。确认到位后，程序关闭 Stage，再设置第二点、采集、保存、核验并清空结果区。实际状态无法自动确认时，按提示检查载台停止和 Y/Z，并输入主界面实际 X。
 
 若现场只需手动清空，可执行 `run-two-points @twoArgs --apply --manual-clear`。如需手动选择目录并保存，可加 `--manual-save`。每点结束后，在 Bruker 用 `Ctrl+A` 选中本点结果，保存到计划目录。程序核验后按提示清空，并输入 `CLEAR`。如果出现重名提示，先核对已有文件。
 

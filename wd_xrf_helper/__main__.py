@@ -43,12 +43,12 @@ def instance_lock():
         yield
 
 
-def add_stage_options(parser):
-    parser.add_argument("--actual-x", required=True, help="人工核对的当前位置 X (mm)")
+def add_stage_options(parser, *, required=True):
+    parser.add_argument("--actual-x", required=required, help="当前位置 X (mm)，扫描执行时可自动读取")
     parser.add_argument("--step-x", required=True, help="本次相对 X 步长 (mm)")
-    parser.add_argument("--x-min", required=True, help="现场确认的 X 下限 (mm)")
-    parser.add_argument("--x-max", required=True, help="现场确认的 X 上限 (mm)")
-    parser.add_argument("--max-step", required=True, help="现场确认的单次 X 最大绝对步长 (mm)")
+    parser.add_argument("--x-min", required=required, help="可选的 X 下限 (mm)")
+    parser.add_argument("--x-max", required=required, help="可选的 X 上限 (mm)")
+    parser.add_argument("--max-step", required=required, help="可选的单次 X 最大绝对步长 (mm)")
 
 
 def add_scan_options(scan):
@@ -61,6 +61,7 @@ def add_scan_options(scan):
     scan.add_argument("--count", type=int, default=3, help="每点循环次数（默认 3）")
     scan.add_argument("--cycle-timeout", type=int, default=14400)
     scan.add_argument("--save-timeout", type=int, default=120)
+    scan.add_argument("--save-search-root", type=Path, help="目录树失败时，使用 Bruker 当前目录并在此范围内归集")
     scan.add_argument("--apply", action="store_true", help="实际执行测量")
     scan.add_argument("--manual-save", action="store_true",
                      help="由操作员在 Bruker 导出并清空结果，工具核验落盘后继续换点")
@@ -68,7 +69,9 @@ def add_scan_options(scan):
                      help="每点保存验证后，由操作员手动清空结果列表")
     scan.add_argument("--x-direction", choices=["decrease", "increase"], default="decrease",
                       help="按步长绝对值移动，默认 decrease 使 X 逐点减小")
-    add_stage_options(scan)
+    scan.add_argument("--manual-position", action="store_false", dest="auto_position",
+                      help="每次移动后由操作员输入主界面实际 X")
+    add_stage_options(scan, required=False)
 
 def main():
     parser = argparse.ArgumentParser(description="Bruker Point Mode 辅助工具")
@@ -116,10 +119,12 @@ def main():
             action.add_argument("--spectrum-name", required=True)
             action.add_argument("--count", required=True, type=int)
             action.add_argument("--save-timeout", type=int, default=120)
+            action.add_argument("--save-search-root", type=Path)
     add_scan_options(commands.add_parser("run-two-points", help="只测首点和移动一步后的第二点"))
     scan = commands.add_parser("run-scan", help="从人工定位的首点按固定 X 步长测到指定总距离")
     add_scan_options(scan)
     scan.add_argument("--distance-mm", required=True, help="首点到终点的正距离 (mm)")
+    commands.add_parser("scan-ui", help="打开总距离测量参数窗口")
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
@@ -133,6 +138,14 @@ def main():
         if args.command in ("run-two-points", "run-scan"):
             with instance_lock():
                 run_scan(args, getattr(args, "distance_mm", None))
+            return 0
+        if args.command == "scan-ui":
+            from .scan_dialog import scan_parameters
+
+            with instance_lock():
+                scan_args = scan_parameters()
+                if scan_args is not None:
+                    run_scan(scan_args, scan_args.distance_mm, from_dialog=True)
             return 0
         if args.command == "point-action":
             if args.pid <= 0 or (args.action == "save-point" and args.save_timeout <= 0):

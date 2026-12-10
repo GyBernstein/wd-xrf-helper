@@ -17,6 +17,9 @@ from .watch_point import (
     SpectrumFiles, await_export, observe_cycle, spectrum_filenames, validate_point_options, wait_stable,
 )
 
+STAGE_TITLES = ("CONFIGURATION STAGE",)
+POSITION_TOLERANCE = Decimal("0.01")
+
 
 @dataclass(frozen=True)
 class ScanPlan:
@@ -34,30 +37,34 @@ class ScanPlan:
         return self.start_x + index * self.step_x
 
 
+def scan_moves(step, total_distance):
+    step = abs(decimal(step))
+    if not step or step != step.quantize(Decimal("0.001")):
+        raise WorkflowError("步长必须大于零，且最多三位小数")
+    distance = decimal(total_distance)
+    if distance <= 0:
+        raise WorkflowError("总测量距离必须大于零")
+    quotient, remainder = divmod(distance, step)
+    if remainder:
+        raise WorkflowError("总测量距离必须是步长绝对值的整数倍")
+    return int(quotient)
+
+
 def plan_scan(args, total_distance=None):
     if args.first_number <= 0 or not args.spectrum_base:
         raise WorkflowError("起始点号必须为正数，谱名前缀不能为空")
     magnitude = abs(decimal(args.step_x))
     step = magnitude if args.x_direction == "increase" else -magnitude
-    start, next_x = calculate_stage_target(args.actual_x, step, args.x_min, args.x_max, args.max_step)
-    step = next_x - start
-    moves = 1
-    if total_distance is not None:
-        distance = decimal(total_distance)
-        if distance <= 0:
-            raise WorkflowError("总测量距离必须大于零")
-        if step != step.quantize(decimal("0.001")):
-            raise WorkflowError("固定步长必须能用载台支持的三位小数表示")
-        quotient, remainder = divmod(distance, abs(step))
-        if remainder:
-            raise WorkflowError("总测量距离必须是步长绝对值的整数倍")
-        moves = int(quotient)
+    start, _ = calculate_stage_target(args.actual_x, step, args.x_min, args.x_max,
+                                      args.max_step if args.max_step is not None else magnitude)
+    moves = 1 if total_distance is None else scan_moves(step, total_distance)
     directory = planned_export_directory(args)
     if directory.resolve() != directory:
         raise WorkflowError("日期或料号目录通过链接重定向，请选择普通目录")
     base = f"{identifier(args.material)}-{args.spectrum_base}" if args.flat_output else args.spectrum_base
     plan = ScanPlan(base, args.first_number, start, step, moves, directory)
-    if not decimal(args.x_min) <= plan.x_at(moves) <= decimal(args.x_max):
+    endpoint = decimal(plan.x_at(moves))
+    if args.x_min is not None and not decimal(args.x_min) <= endpoint <= decimal(args.x_max):
         raise WorkflowError("终点 X 超出现场确认的范围，请核对距离和步长方向")
     for index in (0, moves):
         validate_point_options(args.pid, plan.name_at(index), args.count, args.cycle_timeout, args.save_timeout)
@@ -263,35 +270,61 @@ def clear_saved_results(window, args, directory, name, confirm, *, files=None):
 
 def position_next_point(window, args, start, previous_actual, target, confirm):
     switch_seconds = 4
+    readback = None
+    before = None
+    if getattr(args, "auto_position", False):
+        try:
+            before = window.stage_position()
+        except Exception as exc:
+            print(f"无法自动读取 Stage 状态，本步将人工核对：{exc}", flush=True)
     try:
-        stage = open_popup(window, window.main, "stage-open", STAGE, ("CONFIGURATION STAGE",))
-        motion = Namespace(**(vars(args) | {"actual_x": start}))
+        if before and abs(before[0] - previous_actual) > POSITION_TOLERANCE:
+            raise WorkflowError(f"Stage 实际 X={before[0]} 与上一点 {previous_actual} 不一致")
+        stage = open_popup(window, window.main, "stage-open", STAGE, STAGE_TITLES)
+        max_step = args.max_step if args.max_step is not None else abs(decimal(args.step_x))
+        motion = Namespace(**(vars(args) | {"actual_x": start, "max_step": max_step}))
         move_stage(window, stage, motion, verified_x=previous_actual)
+        if before:
+            def arrived():
+                current = window.stage_position()
+                return (current and abs(current[0] - target) <= POSITION_TOLERANCE
+                        and abs(current[0] - target) < abs(current[0] - previous_actual)
+                        and all(abs(a - b) <= POSITION_TOLERANCE for a, b in zip(current[1:], before[1:]))
+                        and current)
+
+            try:
+                position = wait_stable(arrived, 15, 2)
+                if position:
+                    readback = position[0]
+            except Exception as exc:
+                print(f"到位状态未能自动读取：{exc}", flush=True)
     except Exception as exc:
         switch_seconds = 10
         print(f"载台移动需要人工接管：{exc}", flush=True)
         print(f"请在 Bruker 核对载台状态和实际位置。若已移动，先等待到位；"
               f"仅在确认尚未移动、X 仍在上一点 {previous_actual:.3f} mm，且符合移动范围、步长和路径要求时，"
               f"手动在 Stage 中将 X 设为 {target:.3f} mm，保持 Y/Z 并点击一次 Go!。", flush=True)
-    print("在 Bruker 确认载台已停止、Y/Z 正常，读取主界面 Stage 行的实际 X。可先保持 Stage 弹窗打开。",
-          flush=True)
-    while True:
+    if readback is None:
+        print("在 Bruker 确认载台已停止、Y/Z 正常，读取主界面 Stage 行的实际 X。可先保持 Stage 弹窗打开。",
+              flush=True)
+    needs_switch = readback is None
+    while readback is None:
         answer = operator_input(confirm, f"请输入到位后的实际 X（目标 {target:.3f} mm），或输入 STOP：")
         try:
             readback = decimal(answer)
             target_error = abs(readback - target)
-            if target_error > decimal("0.01") or target_error >= abs(readback - previous_actual):
+            if target_error > POSITION_TOLERANCE or target_error >= abs(readback - previous_actual):
                 raise WorkflowError("实际 X 偏差过大或无法区分上一个点与目标点")
         except Exception as exc:
+            readback = None
             switch_seconds = 10
             print(f"到位还未通过核对：{exc}。上一点结果已保存，请核对载台后重新输入。", flush=True)
-        else:
-            break
 
     try:
-        stage = window.popup(STAGE, ("CONFIGURATION STAGE",))
-        focus_bruker(switch_seconds, "Stage 弹窗" if stage else "POINT MODE 主窗口")
-        stage = window.popup(STAGE, ("CONFIGURATION STAGE",))
+        if needs_switch:
+            stage = window.popup(STAGE, STAGE_TITLES)
+            focus_bruker(switch_seconds, "Stage 弹窗" if stage else "POINT MODE 主窗口")
+        stage = window.popup(STAGE, STAGE_TITLES)
         if stage:
             window.click(stage, "stage-close")
         await_point_mode(window, STAGE)
@@ -303,12 +336,13 @@ def position_next_point(window, args, start, previous_actual, target, confirm):
     return readback
 
 
-def execute_scan(window, args, plan, confirm=input):
+def execute_scan(window, args, plan, confirm=input, *, focus=True):
     if window.running():
         manual_step("启动前检查", "请等待当前循环结束，保存需要保留的结果并清空结果列表。",
                     confirm, lambda: await_point_mode(window))
     plan.directory.mkdir(parents=True, exist_ok=True)
-    focus_bruker()
+    if focus:
+        focus_bruker()
     actual_x = plan.start_x
     for index in range(plan.moves + 1):
         name = plan.name_at(index)
@@ -323,7 +357,50 @@ def execute_scan(window, args, plan, confirm=input):
     print(f"全部 {plan.moves + 1} 点已保存并核验，结果目录：{plan.directory}", flush=True)
 
 
-def run_scan(args, total_distance=None):
+def read_start_x(window, confirm=input):
+    try:
+        stage = window.popup(STAGE, STAGE_TITLES)
+        if stage:
+            window.click(stage, "stage-close")
+            await_point_mode(window, STAGE)
+        window.restore_main_focus()
+        stage = open_popup(window, window.main, "stage-open", STAGE, STAGE_TITLES)
+        field = window.stage_fields(stage)[0]
+
+        def read_x():
+            text = field.window_text().strip()
+            return (decimal(text),) if text else None
+
+        readback = wait_stable(read_x, 4, 0.5)
+        if readback is None:
+            raise WorkflowError("未读到稳定的 Stage X")
+        window.click(stage, "stage-close")
+        await_point_mode(window, STAGE)
+        print(f"从 Stage 读取首点实际 X={readback[0]} mm。", flush=True)
+        return readback[0]
+    except Exception as exc:
+        print(f"无法自动读取首点 X：{exc}", flush=True)
+        print("请在 Bruker 核对首点位置，读取实际 X，关闭 Stage 后回到 PowerShell。", flush=True)
+        while True:
+            answer = operator_input(confirm, "请输入首点实际 X，或输入 STOP：")
+            try:
+                x = decimal(answer)
+                await_point_mode(window, STAGE)
+                focus_bruker(10)
+                return x
+            except WorkflowError as error:
+                print(error, flush=True)
+
+
+def run_scan(args, total_distance=None, *, confirm=input, from_dialog=False):
+    window = None
+    if args.actual_x is None:
+        if not args.apply:
+            raise WorkflowError("省略 --actual-x 时，执行后在 Bruker 读取首点 X。离线预览可提供 --actual-x")
+        window = OperatorWindow(args.pid)
+        if not from_dialog:
+            focus_bruker()
+        args = Namespace(**(vars(args) | {"actual_x": read_start_x(window, confirm)}))
     plan = plan_scan(args, total_distance)
     print(f"测量计划：{plan.name_at(0)} → {plan.name_at(plan.moves)}，共 {plan.moves + 1} 点，每点 {args.count} 次。")
     print(f"X：{plan.start_x:.3f} → {plan.x_at(plan.moves):.3f} mm，移动 {plan.moves} 次，"
@@ -334,5 +411,5 @@ def run_scan(args, total_distance=None):
         return
     print("请确认 Bruker 已启用循环和自动编号，首点已由操作员定位，采集结果区已清空。"
           "程序从当前位置测第一点，并为每点设置谱名、次数和 Number=1。")
-    execute_scan(OperatorWindow(args.pid), args, plan)
+    execute_scan(window or OperatorWindow(args.pid), args, plan, confirm, focus=window is None)
 

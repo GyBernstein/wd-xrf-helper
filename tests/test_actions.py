@@ -58,6 +58,12 @@ class PointActionsTest(unittest.TestCase):
     def test_stage_close_uses_the_new_footer_probe(self):
         self.assertEqual((385, 885), anchor_point(ANCHORS["stage-close"], (156, 849, 609, 912)))
 
+    def test_save_targets_upper_button_in_the_observed_footer(self):
+        dialog = (70, 30, 2490, 1350)
+        panel = (2209, 1179, 2482, 1342)
+        self.assertEqual((2397, 1232), popup_panel_point("save-confirm", panel, dialog))
+        self.assertIsNone(popup_panel_point("save-confirm", (1900, 1179, 2173, 1342), dialog))
+
     def test_setting_uses_keyboard_then_tab_in_the_verified_edit_control(self):
         window = Mock()
         edit = Mock(handle=31)
@@ -184,6 +190,42 @@ class PointActionsTest(unittest.TestCase):
             window.select_save_folder.assert_called_once_with(4, expected)
             field.set_edit_text.assert_called_once_with(basenames)
             window.click.assert_called_once_with(4, "save-confirm")
+
+    @patch("builtins.print")
+    def test_save_search_moves_only_a_new_verified_group(self, _):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            target = root / "target"
+            source = root / "current"
+            target.mkdir()
+            source.mkdir()
+            unrelated = source / "old.spx"
+            unrelated.write_text("old", encoding="utf-8")
+            window = Mock()
+            window.popup.return_value = None
+            window.wrap.return_value.window_text.return_value = "Bruker Nano spectra (*.spx)"
+            window.children.return_value = [13]
+            window.edit.return_value.window_text.return_value = "7973-1 1.spx"
+            window.select_save_folder.side_effect = WorkflowError("目录树未响应")
+            args = SimpleNamespace(pid=123, output_root=target, material="RB23001", spectrum_name="7973-1",
+                                   count=1, save_timeout=5, apply=True, flat_output=True, save_search_root=root)
+            spectrum = source / "7973-1 1.spx"
+            spectrum.write_text("old same name", encoding="utf-8")
+            with self.assertRaisesRegex(WorkflowError, "备用搜索范围已有"):
+                save_spectra(window, 4, args)
+            window.click.assert_not_called()
+            spectrum.unlink()
+
+            def write(*_):
+                spectrum.write_text('<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="7973-1 1">'
+                                    '<Channels>1,2</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
+
+            window.click.side_effect = write
+            with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()):
+                save_spectra(window, 4, args)
+            verify_saved_spectra(target, "7973-1", 1)
+            self.assertFalse(spectrum.exists())
+            self.assertTrue(unrelated.is_file())
 
     @patch("builtins.print")
     def test_applied_export_finds_popup_after_switching_back(self, _):
