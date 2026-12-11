@@ -9,7 +9,8 @@ import time
 
 from .core import WorkflowError, decimal, identifier
 from .exports import find_point_directory, move_saved_group, verify_saved_spectra
-from .preset import SETTINGS_CLASS, unique
+from .preset import NAME_CLASS, SETTINGS_CLASS, setting_matches, unique
+from .stage_status import parse_stage_position, read_stage_strip
 from .watch_point import PointModeWindow, SpectrumFiles, spectrum_filenames, validate_point_options, wait_stable
 
 
@@ -271,18 +272,20 @@ class OperatorWindow(PointModeWindow):
     def type_setting(self, root, control, value):
         left, top, right, bottom = self.gui.GetWindowRect(control.handle)
         point = (left + min(10, (right - left) // 2), (top + bottom) // 2)
+        is_name = self.gui.GetClassName(control.handle) == NAME_CLASS
+        label = "Name" if is_name else ""
 
         def focused():
             self.check_foreground(root)
             return self.has_focus(control.handle)
 
-        for select in ("{HOME}+{END}", "^a"):
+        for select, packet in (("{HOME}+{END}", is_name), ("^a", False)):
             self.click_at(root, control.handle, point)
             if wait_stable(focused, 1, 0.1) is None:
                 continue
             # Let the Delphi edit receive normal keyboard and focus events.
-            self.keyboard.send_keys(select + value, vk_packet=False)
-            if wait_stable(lambda: focused() and control.window_text() == value, 1.5, 0.1):
+            self.keyboard.send_keys(select + value, vk_packet=packet)
+            if wait_stable(lambda: focused() and setting_matches(label, control.window_text(), value), 1.5, 0.1):
                 if not focused():
                     raise WorkflowError("采集设置输入框失去焦点，未发送 Tab")
                 self.keyboard.send_keys("{TAB}")
@@ -309,6 +312,21 @@ class OperatorWindow(PointModeWindow):
         if not self.has_focus(grid):
             raise WorkflowError("全选后光谱列表焦点发生变化，请核对选中结果")
 
+    def result_name_ink(self, grid):
+        left, top, right, bottom = self.gui.GetWindowRect(grid)
+        corners = ((left + 48, top + 3), (left + 170, top + 18))
+        if corners[1][0] >= right or corners[1][1] >= bottom:
+            return None
+        if any(self.gui.WindowFromPoint(point) != grid for point in corners):
+            return None
+        dc = self.gui.GetDC(0)
+        try:
+            pixels = (self.get_pixel(int(dc), x, y)
+                      for y in range(top + 3, top + 19) for x in range(left + 48, left + 171))
+            return count_dark_pixels(pixels)
+        finally:
+            self.gui.ReleaseDC(0, dc)
+
     def clear_results(self, root):
         self.check_foreground(root)
         grid = self.result_grid(root)
@@ -330,6 +348,7 @@ class OperatorWindow(PointModeWindow):
         if not hits or any(abs(x - a) > 3 or abs(y - b) > 3 for x, y in hits for a, b in hits):
             raise WorkflowError(f"未唯一识别到结果列表右侧的红色 ×（结果顶部={top}，右栏底部={panel_bottom}）")
         point = min(hits)
+        before_ink = self.result_name_ink(grid)
         self.click_at(root, panel, point)
         # Check the icon in its normal state, after moving off the hover area.
         self.mouse.move(coords=(point[0] - 45, point[1]))
@@ -337,9 +356,13 @@ class OperatorWindow(PointModeWindow):
         def cleared():
             if not self.gui.IsWindowEnabled(root) or self.running():
                 return False
-            if not self.result_grid(root):
+            current_grid = self.result_grid(root)
+            if not current_grid:
                 return True
             self.check_foreground(root)
+            # Some versions keep the red X and the empty grid visible after clearing.
+            if before_ink is not None and before_ink >= 12 and self.result_name_ink(current_grid) == 0:
+                return True
             if self.gui.WindowFromPoint(point) != panel:
                 return False
             dc = self.gui.GetDC(0)
@@ -421,12 +444,10 @@ class OperatorWindow(PointModeWindow):
             raise WorkflowError("载台 X/Y/Z 布局与日志不一致")
         return [self.edit(handle) for handle in fields]
 
-    def stage_position(self):
-        # Read the device status row. The editable Stage dialog shows the requested position.
+    def stage_accessible_position(self, handle):
         from pywinauto.controls.uiawrapper import UIAWrapper
         from pywinauto.uia_element_info import UIAElementInfo
 
-        handle, _ = self.locate(self.main, "stage-open")
         grid = UIAWrapper(UIAElementInfo(handle))
         coordinates = set()
         for row in grid.children()[:12]:
@@ -434,13 +455,34 @@ class OperatorWindow(PointModeWindow):
                 continue
             text = " ".join([row.window_text(), *(cell.window_text() for cell in row.children()
                             if cell.element_info.control_type in ("Text", "DataItem", "Custom"))])
-            if match := re.search(
-                r"\bX\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*(?:mm)?\s*"
-                r"Y\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*(?:mm)?\s*"
-                r"Z\s*[:=]\s*(-?\d+(?:\.\d+)?)", text, re.I
-            ):
-                coordinates.add(tuple(map(decimal, match.groups())))
+            if position := parse_stage_position(text):
+                coordinates.add(position)
         return coordinates.pop() if len(coordinates) == 1 else None
+
+    def stage_position(self):
+        # Only the device status row is independent of the editable movement target.
+        self.check_foreground(self.main)
+        handle, _ = self.locate(self.main, "stage-open")
+        try:
+            if position := self.stage_accessible_position(handle):
+                return position
+        except Exception:
+            pass
+        left, top, right, bottom = self.gui.GetWindowRect(handle)
+        strip = (left, top + 59, min(right, left + 720), bottom - 1)
+        if self.gui.WindowFromPoint((left + 172, top + 71)) != handle:
+            raise WorkflowError("Stage 状态行被遮挡")
+        return read_stage_strip(strip)
+
+
+def count_dark_pixels(pixels):
+    count = 0
+    for pixel in pixels:
+        if pixel == 0xFFFFFFFF:
+            return None
+        if all(((pixel >> shift) & 255) < 115 for shift in (0, 8, 16)):
+            count += 1
+    return count
 
 
 def is_red(value):
@@ -598,7 +640,7 @@ def save_spectra(window, root, args, *, directory=None):
             last_scan = time.monotonic()
         return actual_files.snapshot()
 
-    if wait_stable(saved, args.save_timeout, 2) is None:
+    if wait_stable(saved, args.save_timeout, 2 if search_root else 0.5) is None:
         raise WorkflowError("未证实保存完成。请核对 Bruker 对话框和目标目录，再决定是否重试")
     if search_root is not None and actual_files.directory != directory:
         move_saved_group(actual_files.directory, files)

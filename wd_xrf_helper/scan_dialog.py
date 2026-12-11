@@ -77,10 +77,16 @@ def scan_parameters():
             values["output"].set(folder)
 
     ttk.Button(panel, text="浏览…", command=browse).grid(row=1, column=2, padx=(8, 0))
+    mode = tk.StringVar(value="全自动")
+    ttk.Label(panel, text="运行模式").grid(row=9, column=0, sticky="w", padx=(0, 12), pady=4)
+    ttk.Combobox(panel, textvariable=mode, values=("全自动", "人工接管测试"),
+                 state="readonly").grid(row=9, column=1, sticky="ew", pady=4)
     ttk.Label(panel, text="总距离与测量点数任选一项。每步减小 X，执行时从 Stage 读取起点。",
-              wraplength=405).grid(row=9, column=0, columnspan=3, sticky="w", pady=(12, 4))
-    ttk.Label(panel, text="执行前请在 Bruker 定位首点并确认样品的移动路径。异常时按 PowerShell 提示处理。",
-              wraplength=405).grid(row=10, column=0, columnspan=3, sticky="w")
+              wraplength=405).grid(row=10, column=0, columnspan=3, sticky="w", pady=(12, 4))
+    ttk.Label(panel, text="全自动遇到核验失败即停止。人工接管测试可按 PowerShell 提示继续。",
+              wraplength=405).grid(row=11, column=0, columnspan=3, sticky="w")
+    ttk.Label(panel, text="执行前请在 Bruker 定位首点并确认样品的移动路径。",
+              wraplength=405).grid(row=12, column=0, columnspan=3, sticky="w", pady=(4, 0))
     result = None
 
     def accept():
@@ -107,11 +113,12 @@ def scan_parameters():
                            x_direction="decrease", x_min=None, x_max=None, max_step=None,
                            save_search_root=search_root if search_root.is_dir() else None,
                            cycle_timeout=14400, save_timeout=120, apply=True,
-                           auto_position=True, manual_save=False, manual_clear=False)
+                           auto_position=True, manual_save=False, manual_clear=False, archive=True,
+                           mode="auto" if mode.get() == "全自动" else "assist")
         root.destroy()
 
     buttons = ttk.Frame(panel)
-    buttons.grid(row=11, column=0, columnspan=3, sticky="e", pady=(14, 0))
+    buttons.grid(row=13, column=0, columnspan=3, sticky="e", pady=(14, 0))
     ttk.Button(buttons, text="取消", command=root.destroy).pack(side="left", padx=(0, 8))
     ttk.Button(buttons, text="执行", command=accept).pack(side="left")
     root.mainloop()

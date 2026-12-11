@@ -11,6 +11,8 @@ from wd_xrf_helper.actions import (
     selected_names, verify_saved_spectra,
 )
 from wd_xrf_helper.core import WorkflowError, decimal
+from wd_xrf_helper.exports import archive_directory, archive_saved_group
+from wd_xrf_helper.watch_point import SpectrumFiles
 
 
 class PointActionsTest(unittest.TestCase):
@@ -81,6 +83,18 @@ class PointActionsTest(unittest.TestCase):
         window.click_at.assert_called_with(4, 31, (20, 32))
         self.assertEqual([("{HOME}+{END}1",), ("^a1",), ("{TAB}",)],
                          [entry.args for entry in window.keyboard.send_keys.call_args_list])
+
+    def test_spectrum_name_preserves_input_case_when_supported_and_accepts_casefold_readback(self):
+        window = Mock()
+        edit = Mock(handle=31)
+        edit.window_text.return_value = "rb23002-7973-1"
+        window.gui.GetClassName.return_value = "TFlatEdit.UnicodeClass"
+        window.gui.GetWindowRect.return_value = (10, 20, 180, 44)
+        window.has_focus.return_value = True
+        with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None):
+            OperatorWindow.type_setting(window, 4, edit, "RB23002-7973-1")
+        self.assertEqual(True, window.keyboard.send_keys.call_args_list[0].kwargs["vk_packet"])
+        self.assertEqual(("{TAB}",), window.keyboard.send_keys.call_args.args)
 
     def test_save_tree_navigates_by_exact_drive_and_directory_components(self):
         def node(handle, label, *children):
@@ -279,6 +293,7 @@ class PointActionsTest(unittest.TestCase):
         window.gui.WindowFromPoint.return_value = 3
         window.gui.GetDC.return_value = 1
         window.running.return_value = False
+        window.result_name_ink.return_value = None
         with (
             patch("wd_xrf_helper.actions.find_red_cross",
                   side_effect=lambda _, x, y: (2145, 1296) if (x, y) == (2145, 1296) else None),
@@ -290,6 +305,39 @@ class PointActionsTest(unittest.TestCase):
             window.get_pixel.return_value = 0xEEEEEE
             OperatorWindow.clear_results(window, 1)
         window.click_at.assert_called_with(1, 3, (2145, 1296))
+
+    def test_clear_accepts_blank_name_cells_when_the_red_cross_stays_visible(self):
+        window = Mock()
+        window.result_grid.return_value = 2
+        window.locate.return_value = (3, None)
+        window.gui.GetWindowRect.side_effect = {2: (606, 1280, 2121, 1367), 3: (2125, 516, 2170, 1371)}.__getitem__
+        window.running.return_value = False
+        window.result_name_ink.side_effect = [90, 0]
+        window.get_pixel.return_value = 255
+        with (
+            patch("wd_xrf_helper.actions.find_red_cross", return_value=(2145, 1296)),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
+        ):
+            OperatorWindow.clear_results(window, 1)
+        window.click_at.assert_called_once_with(1, 3, (2145, 1296))
+
+    def test_archive_renames_files_and_preserves_the_internal_spectrum_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            files = SpectrumFiles(root, "RB23002-7973-1", 2)
+            originals = {}
+            for cycle in (1, 2):
+                path = root / f"rb23002-7973-1 {cycle}.spx"
+                data = (f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
+                        '<Channels>1,2</Channels></ClassInstance></TRTSpectrum>').encode()
+                path.write_bytes(data)
+                originals[cycle] = data
+            destination = archive_directory(root, "RB23002", "7973-1")
+            archive_saved_group(files, destination)
+            self.assertEqual(root / "RB23002" / "7973-1", destination)
+            for cycle, expected in originals.items():
+                self.assertEqual(expected, (destination / f"7973-1-{cycle}.spx").read_bytes())
+            self.assertEqual({}, files.current_files())
 
     def test_direct_directory_keeps_existing_files_and_requires_valid_spx_for_clear(self):
         with tempfile.TemporaryDirectory() as folder:

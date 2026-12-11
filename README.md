@@ -170,7 +170,7 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 ## 两种自动测量的光谱命名
 
-`run-two-points` 和 `run-scan` 使用相同的点号和点内编号。`--spectrum-base` 输入基名，例如 `7973`。`--first-number` 是起始测点号，默认 `1`。`--count` 是每个点的循环次数。指定 `--flat-output` 后，两条命令都把文件直接保存到 `--output-root`，并把料号放进采集谱名前缀。下表使用 `--material RB23001 --flat-output`。
+`run-two-points` 和 `run-scan` 使用相同的点号和点内编号。`--spectrum-base` 输入基名，例如 `7973`。`--first-number` 是起始测点号，默认 `1`。`--count` 是每个点的循环次数。指定 `--flat-output` 后，Bruker 先在 `--output-root` 保存原始光谱，并把料号放进采集谱名前缀。下表使用 `--material RB23001 --flat-output`。
 
 | 测点 | 采集设置 | 本点输出（每点采 3 次） |
 |---|---|---|
@@ -179,9 +179,13 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 
 省略 `--flat-output` 时，目录沿用 `输出根目录\日期\料号`，谱名形如 `7973-1`。每点启动 Acquire 前，工具通过键盘写入 Spectrum Name、Count，并重新键入 Number `1`。用 Tab 提交编辑，再点 OK，重新打开设置核对这三项。写入或提交核对失败时，工具会自动再尝试一次。请在试跑前启用 Bruker 的循环采集和自动编号。自动保存要求本点文件从 `1` 到 `Count` 完整匹配。
 
+部分 Bruker 版本会把谱名转换成小写。谱名校验接受大小写差异，料号归档目录按输入的写法建立。每个点核验和清空完成后，把原始光谱移入 `保存目录\料号\点位名称`，按 `点位名称-次数.spx` 命名。例如 `D:\DATA\POINT\1\RB23001\7973-1\7973-1-1.spx`。SPX 内部谱名及内容保留。已有同名点位目录时，使用新的起始编号或保存目录。命令行可加 `--no-archive` 保留 Bruker 原始文件名。
+
 ## 两种自动测量的人工接管
 
-`run-two-points` 和 `run-scan` 使用相同的接管流程。自动操作报错时，PowerShell 会显示当前测点、步骤和原因。保持命令运行，在 Bruker 完成当前步骤，再回 PowerShell 按提示确认。程序核对通过后，从当前测点继续。需要切回 Bruker 时，程序会提示切换时间。
+`run-two-points` 和 `run-scan` 使用相同的接管流程。在参数窗口选择 **人工接管测试**，或在命令行用 `--mode assist`。自动核验失败时，PowerShell 会显示当前测点、步骤和原因。保持命令运行，核对 Bruker 已完成的动作，或在需要时补做，再回 PowerShell 按提示确认。程序核对通过后，从当前测点继续。
+
+选择 **全自动** 或传入 `--mode auto` 时，操作和核验通过后会直接继续。遇到无法核验的采集、保存、清空或载台状态，程序显示具体原因后停止。在参数窗口中，全自动是默认选项。
 
 | 卡住的步骤 | 在 Bruker 的操作 | 回到 PowerShell 后 |
 | --- | --- | --- |
@@ -204,7 +208,7 @@ $saveArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 .\.venv\Scripts\python.exe -m wd_xrf_helper scan-ui
 ```
 
-填写料号、保存目录、步长、起始文件编号、谱名基名和每点采集次数。总测量距离、测量点数可任选一项，也可同时填写并核对一致性。测量点数包含首点。工具会自动填写唯一可见的 Bruker POINT MODE 的 PID。点击执行后，它打开 Stage 读首点 X，计算整段轨迹，从首点开始测量。每个点保存并核验后清空结果区，末点清空后结束。
+填写料号、保存目录、步长、起始文件编号、谱名基名和每点采集次数，再选运行模式。总测量距离、测量点数可任选一项，也可同时填写并核对一致性。测量点数包含首点。工具会自动填写唯一可见的 Bruker POINT MODE 的 PID。点击执行后，它打开 Stage 读首点 X，计算整段轨迹，从首点开始测量。每点保存、核验、清空结果区和归档后，才移动到下一点。
 
 保存时优先选定目标目录并点击右下角 Save。目录树定位失败时，参数窗口默认允许在现有的 `D:\DATA` 下归集。程序先检查搜索范围内有无本点同名文件，再用 Bruker 当前目录保存。只有找到来自同一目录的完整新光谱组，且能核对文件名、编号及 SPX 内容时，才会移入指定目录。出现重名、组不完整、保存弹错或当前目录超出搜索范围时，按 PowerShell 提示人工处理。命令行可用 `--save-search-root 'D:\DATA'` 启用这一备用流程。
 
@@ -221,7 +225,7 @@ $scanArgs = @('--pid', "$brukerPid", '--output-root', 'D:\DATA\POINT\1', '--flat
 .\.venv\Scripts\python.exe -m wd_xrf_helper run-scan @scanArgs --apply
 ```
 
-预览会显示起终点、移动次数、测点数和保存目录。执行时，程序尝试从主界面 Stage 状态行读取独立的 X/Y/Z。稳定读到目标 X 且 Y/Z 保持时，工具关闭 Stage 并继续。状态行无法读取或位置不符时，按提示核对实际 X。加 `--manual-position` 可始终由操作员确认到位。后续计划坐标从首点 X 和步数计算。若无法自动确认结果列表已清空，核对后输入 `CLEAR`。
+预览会显示起终点、移动次数、测点数和保存目录。执行时，程序从主界面 Stage 状态行读取独立的 X/Y/Z。界面控件没有提供坐标时，会尝试用本机 Windows OCR 读取这一行。移动后关闭遮挡状态行的 Stage 窗口，稳定读到目标 X 且 Y/Z 保持时直接继续。状态行无法读取或位置不符时，全自动停止，人工接管测试会提示核对实际 X。人工接管测试可加 `--manual-position` 始终人工确认到位。
 
 ## 两点串联试跑
 

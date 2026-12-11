@@ -71,6 +71,10 @@ def add_scan_options(scan):
                       help="按步长绝对值移动，默认 decrease 使 X 逐点减小")
     scan.add_argument("--manual-position", action="store_false", dest="auto_position",
                       help="每次移动后由操作员输入主界面实际 X")
+    scan.add_argument("--mode", choices=("auto", "assist"), default="assist",
+                      help="auto 核验失败即停止，assist 核验失败时允许人工接管")
+    scan.add_argument("--no-archive", action="store_false", dest="archive",
+                      help="按 Bruker 原文件名直接保存，省略料号和点位归档目录")
     add_stage_options(scan, required=False)
 
 def main():

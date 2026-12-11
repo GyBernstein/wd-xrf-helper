@@ -7,9 +7,11 @@ from unittest.mock import Mock, call, patch
 
 from wd_xrf_helper.core import WorkflowError
 from wd_xrf_helper.run_two import (
-    acquire_and_save, clear_saved_results, execute_scan, plan_scan, position_next_point, prepare_settings, read_start_x,
+    acquire_and_save, clear_saved_results, execute_scan, manual_step, plan_scan, position_next_point,
+    prepare_settings, read_start_x,
 )
 from wd_xrf_helper.scan_dialog import scan_distance
+from wd_xrf_helper.stage_status import parse_stage_position
 from wd_xrf_helper.watch_point import spectrum_filenames
 
 
@@ -113,6 +115,35 @@ class TwoPointTest(unittest.TestCase):
         move.assert_called_once()
         self.window.click.assert_called_once_with(44, "stage-close")
         self.sequence.operator_input.assert_not_called()
+
+    def test_stage_status_parses_the_coordinate_row_and_rejects_ambiguous_values(self):
+        caption = "Stage  X: 120.10 mm  Y: 74.55 mm  Z: 106.77 mm"
+        self.assertEqual(tuple(map(Decimal, ("120.10", "74.55", "106.77"))), parse_stage_position(caption))
+        self.assertIsNone(parse_stage_position(caption + " " + caption))
+        self.assertIsNone(parse_stage_position("X: 12010 mm  Y: 74.55 mm  Z: 106.77 mm"))
+
+    @patch("builtins.print")
+    def test_automatic_mode_stops_without_prompt_or_go_when_position_unreadable(self, _):
+        self.args.auto_position = True
+        self.window.stage_position.return_value = None
+        with (
+            patch("wd_xrf_helper.run_two.open_popup") as open_stage,
+            patch("wd_xrf_helper.run_two.move_stage") as move,
+        ):
+            with self.assertRaisesRegex(WorkflowError, "移动前未能独立"):
+                position_next_point(self.window, self.args, self.plan.start_x,
+                                    self.plan.start_x, self.plan.x_at(1), None)
+        open_stage.assert_not_called()
+        move.assert_not_called()
+        with self.assertRaisesRegex(WorkflowError, "清空结果"):
+            manual_step("清空结果", "手动清空", None, Mock(), error=WorkflowError("列表未清空"))
+
+    def test_archived_point_collision_stops_the_scan_during_planning(self):
+        self.args.archive = True
+        archived = self.args.output_root / self.args.material / "7973-2"
+        archived.mkdir(parents=True)
+        with self.assertRaisesRegex(WorkflowError, "归档目录已有该点位"):
+            plan_scan(self.args)
 
     def test_stage_failure_resumes_only_after_confirmed_position_and_does_not_retry_move(self):
         self.sequence.move.side_effect = WorkflowError("未确认 Go!")

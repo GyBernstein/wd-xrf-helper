@@ -66,11 +66,15 @@ def point_settings(name, count):
     return {"Name": name, "Count": str(count), "Number": str(FIRST_CYCLE_NUMBER)}
 
 
+def setting_matches(label, actual, expected):
+    return actual.casefold() == expected.casefold() if label == "Name" else actual == expected
+
+
 def verify_fields(fields, name, count):
     for label, expected in point_settings(name, count).items():
         control = fields[label]
         actual = control.window_text()
-        if not control.is_visible() or not control.is_enabled() or actual != expected:
+        if not control.is_visible() or not control.is_enabled() or not setting_matches(label, actual, expected):
             raise WorkflowError(f"采集设置 {label} 未通过校验：预期 {expected!r}，读回 {actual!r}。"
                                 "请核对循环采集和自动编号")
 
@@ -90,7 +94,7 @@ def fill_fields(fields, name, count, apply, dialog_handle, foreground, *,
         control = fields[label]
         if foreground() != dialog_handle or not control.is_visible() or not control.is_enabled():
             raise WorkflowError("采集设置窗口已离开前台或控件不可用，请人工核对当前值")
-        if label == "Number" or control.window_text() != value:
+        if label == "Number" or not setting_matches(label, control.window_text(), value):
             if type_value is None:
                 control.set_edit_text(value)
             else:
