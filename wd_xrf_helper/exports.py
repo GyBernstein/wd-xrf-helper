@@ -8,7 +8,7 @@ import stat
 import xml.etree.ElementTree as ET
 
 from .core import WorkflowError, identifier
-from .watch_point import SpectrumFiles
+from .watch_point import SpectrumFiles, wait_stable
 
 
 def verify_spectrum(path, original_name):
@@ -107,4 +107,23 @@ def archive_saved_group(files, directory):
         if not any(directory.iterdir()):
             directory.rmdir()
         raise
+
+
+def archive_existing_point(root, material, point, count, *, apply=False):
+    """Recover one previously exported, material-prefixed point without opening Bruker."""
+    destination = archive_directory(root, material, point)
+    if destination.exists():
+        raise WorkflowError(f"归档目录已存在：{destination}")
+    if not 1 <= count <= 100:
+        raise WorkflowError("每点次数必须为 1–100")
+    files = SpectrumFiles(root, f"{material}-{point}", count)
+    verified_group(files)
+    print(f"{files.name} 共 {count} 份光谱，归档目标 {destination}。")
+    if not apply:
+        print("仅预览。加 --apply 后移动并按点位和次数重命名。")
+        return
+    if wait_stable(files.snapshot, 5, 1) is None:
+        raise WorkflowError("光谱仍在写入或不可读，保留原文件")
+    archive_saved_group(files, destination)
+    print(f"已归档至 {destination}。")
 

@@ -253,13 +253,18 @@ def prepare_settings(window, name, count, confirm=input):
     focus_bruker(10)
 
 
-def clear_saved_results(window, args, directory, name, confirm, *, files=None):
+def clear_saved_results(window, args, directory, name, confirm, *, files=None, archive_to=None):
     files = files or SpectrumFiles(directory, name, args.count)
-    try:
-        verify_saved_spectra(directory, name, args.count, first_number=files.first_number)
-    except Exception as exc:
-        recover_save(window, files, confirm, exc)
-        focus_bruker(10)
+    if archive_to is not None:
+        # Verify the complete source AND destination before touching the result grid.
+        archive_saved_group(files, archive_to)
+        print(f"{name} 已归档至 {archive_to}。", flush=True)
+    else:
+        try:
+            verify_saved_spectra(directory, name, args.count, first_number=files.first_number)
+        except Exception as exc:
+            recover_save(window, files, confirm, exc)
+            focus_bruker(10)
 
     error = None
     if not args.manual_save and not args.manual_clear:
@@ -393,12 +398,11 @@ def execute_scan(window, args, plan, confirm=input, *, focus=True):
             actual_x = position_next_point(window, motion, plan.x_at(index - 1), actual_x, plan.x_at(index), confirm)
         prepare_settings(window, name, args.count, confirm)
         saved = acquire_and_save(window, args, name, plan.directory, confirm)
-        clear_saved_results(window, args, plan.directory, name, confirm, files=saved)
+        folder = None
         if getattr(args, "archive", False):
             point = f"{args.spectrum_base}-{plan.first_number + index}"
             folder = archive_directory(Path(args.output_root), args.material, point)
-            archive_saved_group(saved, folder)
-            print(f"{name} 已归档至 {folder}。", flush=True)
+        clear_saved_results(window, args, plan.directory, name, confirm, files=saved, archive_to=folder)
 
     result_root = Path(args.output_root).resolve() / args.material if getattr(args, "archive", False) else plan.directory
     print(f"全部 {plan.moves + 1} 点已保存并核验，结果目录：{result_root}", flush=True)

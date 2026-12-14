@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 import tempfile
@@ -8,10 +9,10 @@ from unittest.mock import Mock, patch
 from wd_xrf_helper.actions import (
     ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory,
     find_red_cross, move_stage, operate, planned_export_directory, popup_panel_point, save_folder_item, save_spectra,
-    selected_names, verify_saved_spectra,
+    ok_caption_center, selected_names, verify_saved_spectra,
 )
 from wd_xrf_helper.core import WorkflowError, decimal
-from wd_xrf_helper.exports import archive_directory, archive_saved_group
+from wd_xrf_helper.exports import archive_directory, archive_existing_point, archive_saved_group
 from wd_xrf_helper.watch_point import SpectrumFiles
 
 
@@ -27,7 +28,7 @@ class PointActionsTest(unittest.TestCase):
         window.children.return_value = [13, 14]
         window.match_lineage.side_effect = lambda handle, _: handle in (13, 14)
         window.gui.GetParent.return_value = 12
-        for width in (359, 366, 389, 396):
+        for width in (359, 366, 389, 479, 396):
             with self.subTest(width=width):
                 rects = {13: (778, 1341, 778 + width, 1374), 14: (778, 1000, 778 + width, 1033),
                          12: (774, 456, 782 + width, 1377)}
@@ -43,9 +44,40 @@ class PointActionsTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "2 个候选"):
             OperatorWindow.locate(window, 4, "settings-ok")
 
+    def test_ok_caption_stays_left_aligned_on_a_wider_form(self):
+        rect = (778, 1341, 1257, 1374)
+        def caption(x, y):
+            return 0x222222 if 923 <= x <= 939 and 1354 <= y <= 1361 else 0xEEEEEE
+
+        self.assertEqual((931, 1357), ok_caption_center(rect, caption))
+        self.assertIsNone(ok_caption_center(rect, lambda x, y: 0xEEEEEE))
+        self.assertIsNone(ok_caption_center(rect, lambda x, y: 0 if x == 1020 else caption(x, y)))
+
+    @patch("builtins.print")
+    def test_ok_retries_only_inside_the_same_visible_footer(self, _):
+        window = Mock()
+        window.locate.return_value = (13, (932, 1357))
+        window.gui.GetWindowRect.return_value = (778, 1341, 1257, 1374)
+        with (
+            patch("wd_xrf_helper.actions.screen_pixels", return_value=nullcontext(lambda *_: 0xEEEEEE)),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()),
+        ):
+            window.popup.return_value = None
+            OperatorWindow.click(window, 4, "settings-ok")
+            window.click_at.assert_called_once_with(4, 13, (932, 1357))
+            window.click_at.reset_mock()
+            window.popup.return_value = 4
+            OperatorWindow.click(window, 4, "settings-ok")
+            self.assertEqual([(932, 1357), (950, 1357)], [c.args[2] for c in window.click_at.call_args_list])
+
     def test_export_save_uses_the_first_spectrum_save_from_the_new_probe(self):
         root, panel = (2125, 570, 2313, 1156), (2126, 571, 2311, 1154)
         self.assertEqual((2167, 676), popup_panel_point("export-save", panel, root))
+        self.assertEqual((2170, 676), popup_panel_point(
+            "export-save", (2126, 571, 2326, 1154), (2125, 570, 2328, 1156)))
+        self.assertEqual((2170, 695), popup_panel_point(
+            "export-save", (2126, 590, 2325, 1173), (2125, 589, 2326, 1175)))
+        self.assertIsNone(popup_panel_point("export-save", (2126, 590, 2325, 873), (2125, 589, 2326, 875)))
         self.assertEqual((2155, 670), popup_panel_point(
             "export-save", (2116, 571, 2294, 1119), (2115, 570, 2296, 1121)))
         self.assertIsNone(popup_panel_point("export-save", (2126, 620, 2311, 1154), root))
@@ -56,6 +88,20 @@ class PointActionsTest(unittest.TestCase):
         window.gui.GetParent.return_value = 1
         window.gui.GetWindowRect.side_effect = {1: root, 2: panel}.__getitem__
         self.assertEqual((2, (2167, 676)), OperatorWindow.locate(window, 1, "export-save"))
+
+    @patch("builtins.print")
+    def test_stage_read_is_independent_and_never_sends_input(self, _):
+        window = Mock()
+        window.running.return_value = False
+        window.stage_position.return_value = ("129.64", "75.10", "111.43")
+        with (
+            patch("wd_xrf_helper.actions.OperatorWindow", return_value=window),
+            patch("wd_xrf_helper.actions.time.sleep"),
+        ):
+            operate(SimpleNamespace(pid=123, action="stage-read", apply=True))
+        window.stage_position.assert_called_once()
+        window.click.assert_not_called()
+        window.stage_fields.assert_not_called()
 
     def test_stage_close_uses_the_new_footer_probe(self):
         self.assertEqual((385, 885), anchor_point(ANCHORS["stage-close"], (156, 849, 609, 912)))
@@ -81,7 +127,7 @@ class PointActionsTest(unittest.TestCase):
         with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None):
             OperatorWindow.type_setting(window, 4, edit, "1")
         window.click_at.assert_called_with(4, 31, (20, 32))
-        self.assertEqual([("{HOME}+{END}1",), ("^a1",), ("{TAB}",)],
+        self.assertEqual([("^a",), ("1",), ("{HOME}+{END}",), ("1",), ("{TAB}",)],
                          [entry.args for entry in window.keyboard.send_keys.call_args_list])
 
     def test_spectrum_name_preserves_input_case_when_supported_and_accepts_casefold_readback(self):
@@ -93,7 +139,7 @@ class PointActionsTest(unittest.TestCase):
         window.has_focus.return_value = True
         with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None):
             OperatorWindow.type_setting(window, 4, edit, "RB23002-7973-1")
-        self.assertEqual(True, window.keyboard.send_keys.call_args_list[0].kwargs["vk_packet"])
+        self.assertEqual(True, window.keyboard.send_keys.call_args_list[1].kwargs["vk_packet"])
         self.assertEqual(("{TAB}",), window.keyboard.send_keys.call_args.args)
 
     def test_save_tree_navigates_by_exact_drive_and_directory_components(self):
@@ -168,6 +214,15 @@ class PointActionsTest(unittest.TestCase):
                              export_directory(folder, "RB23001", today))
             with self.assertRaises(WorkflowError):
                 export_directory(folder, "../outside", today)
+
+    def test_save_accepts_only_the_expected_stems_when_extensions_are_hidden(self):
+        names = [f"T002-7973-1 {i}" for i in (1, 2, 3)]
+        expected = {name.lower() + ".spx" for name in names}
+        self.assertEqual(names, selected_names(" ".join(f'"{name}"' for name in names), expected))
+        self.assertEqual([names[0]], selected_names(names[0], {"t002-7973-1 1.spx"}))
+        for invalid in ("T002-7973-1 1.txt", "T002-7973-1 1.spx.spx", "T002-7973-2 1"):
+            with self.assertRaises(WorkflowError):
+                selected_names(invalid, {"t002-7973-1 1.spx"})
 
     def test_save_selection_rejects_missing_foreign_and_duplicate_files(self):
         expected = {"7973-1 1.spx", "7973-1 2.spx"}
@@ -285,7 +340,8 @@ class PointActionsTest(unittest.TestCase):
         self.assertEqual((x, y), find_red_cross(red_cross, x + 6, y))
         self.assertIsNone(find_red_cross(lambda *_: 255, x, y))
 
-    def test_clear_checks_red_cross_disappears_even_when_grid_remains_visible(self):
+    @patch("builtins.print")
+    def test_clear_checks_red_cross_disappears_even_when_grid_remains_visible(self, _):
         window = Mock()
         window.result_grid.return_value = 2
         window.locate.return_value = (3, None)
@@ -295,6 +351,7 @@ class PointActionsTest(unittest.TestCase):
         window.running.return_value = False
         window.result_name_ink.return_value = None
         with (
+            patch("wd_xrf_helper.actions.screen_pixels", side_effect=lambda *_: nullcontext(window.get_pixel)),
             patch("wd_xrf_helper.actions.find_red_cross",
                   side_effect=lambda _, x, y: (2145, 1296) if (x, y) == (2145, 1296) else None),
             patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
@@ -306,7 +363,8 @@ class PointActionsTest(unittest.TestCase):
             OperatorWindow.clear_results(window, 1)
         window.click_at.assert_called_with(1, 3, (2145, 1296))
 
-    def test_clear_accepts_blank_name_cells_when_the_red_cross_stays_visible(self):
+    @patch("builtins.print")
+    def test_clear_accepts_blank_name_cells_when_the_red_cross_stays_visible(self, _):
         window = Mock()
         window.result_grid.return_value = 2
         window.locate.return_value = (3, None)
@@ -315,11 +373,48 @@ class PointActionsTest(unittest.TestCase):
         window.result_name_ink.side_effect = [90, 0]
         window.get_pixel.return_value = 255
         with (
+            patch("wd_xrf_helper.actions.screen_pixels", return_value=nullcontext(window.get_pixel)),
             patch("wd_xrf_helper.actions.find_red_cross", return_value=(2145, 1296)),
             patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
         ):
             OperatorWindow.clear_results(window, 1)
-        window.click_at.assert_called_once_with(1, 3, (2145, 1296))
+            window.result_name_ink.side_effect = [90, 85]
+            window.get_pixel.return_value = 0xEEEEEE
+            with self.assertRaisesRegex(WorkflowError, "90 → 85"):
+                OperatorWindow.clear_results(window, 1)
+        self.assertEqual(2, window.click_at.call_count)
+        window.click_at.assert_called_with(1, 3, (2145, 1296))
+
+    def test_grid_sample_handles_short_empty_row_and_obstruction(self):
+        window = Mock()
+        window.gui.GetWindowRect.return_value = (613, 1289, 2121, 1307)
+        window.gui.WindowFromPoint.return_value = 2
+        with patch("wd_xrf_helper.actions.screen_pixels", return_value=nullcontext(lambda *_: 0xDADADA)):
+            self.assertEqual(0, OperatorWindow.result_name_ink(window, 2))
+            window.gui.WindowFromPoint.return_value = 3
+            self.assertIsNone(OperatorWindow.result_name_ink(window, 2))
+
+    @patch("builtins.print")
+    def test_recover_stranded_flat_files_only_for_requested_point(self, _):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            other = root / "t005-7973-2 1.spx"
+            other.write_bytes(b"unrelated")
+            for cycle in (1, 2):
+                path = root / f"t005-7973-1 {cycle}.spx"
+                path.write_text(f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
+                                '<Channels>1</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
+            archive_existing_point(root, "T005", "7973-1", 2)
+            self.assertTrue(path.exists())
+            with self.assertRaises(WorkflowError):
+                archive_existing_point(root, "T005", "7973-1", 3, apply=True)
+            with patch("wd_xrf_helper.exports.wait_stable", side_effect=lambda read, *_: read()):
+                archive_existing_point(root, "T005", "7973-1", 2, apply=True)
+            self.assertFalse(path.exists())
+            self.assertTrue((root / "T005/7973-1/7973-1-2.spx").is_file())
+            self.assertEqual(b"unrelated", other.read_bytes())
+            with self.assertRaisesRegex(WorkflowError, "已存在"):
+                archive_existing_point(root, "T005", "7973-1", 2, apply=True)
 
     def test_archive_renames_files_and_preserves_the_internal_spectrum_name(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,6 +1,7 @@
 """Supervised, one-shot Point Mode actions using the measured Win32 layout."""
 
 import ctypes
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PureWindowsPath
@@ -75,12 +76,60 @@ def popup_panel_point(action, rect, parent):
         return None
     if action == "settings-ok":
         # The full-width footer below Spectrum is the only short panel aligned with the bottom.
-        if 0.027 <= height / (p_bottom - p_top) <= 0.045:
-            return left + round(width * 0.43), top + height // 2
-    elif 0 <= top - p_top <= 8 and 0.30 <= width / height <= 0.34:
+        if 0.027 <= height / (p_bottom - p_top) <= 0.045 and 320 <= width <= 540:
+            # The Spectrum controls stay left-aligned as the form widens.
+            return left + 154, top + height // 2
+    elif action == "export-save" and 0 <= top - p_top <= 8 and 540 <= height <= 600 and 165 <= width <= 240:
         # Spectrum → Save is the first Save entry. The other Save entries sit lower.
         return left + round(width * 0.22), top + round(height * 0.18)
     return None
+
+
+def ok_caption_center(rect, pixel):
+    """Find the short dark caption on the otherwise empty Measurement time footer."""
+    left, top, right, bottom = rect
+    mid = (top + bottom) // 2
+    xs = []
+    for y in range(mid - 7, mid + 8):
+        for x in range(left + 8, right - 8):
+            value = pixel(x, y)
+            if value == 0xFFFFFFFF:
+                return None
+            if is_dark(value):
+                xs.append(x)
+    if len(xs) < 10 or not 8 <= max(xs) - min(xs) <= 32:
+        return None
+    x = (min(xs) + max(xs)) // 2
+    if 90 <= x - left <= min(285, right - left - 45):
+        return x, mid
+    return None
+
+
+@contextmanager
+def screen_pixels(window, rect):
+    # A single BitBlt avoids a desktop readback for every sample in the polling loop.
+    import win32con
+    import win32ui
+
+    left, top, right, bottom = rect
+    width, height = right - left, bottom - top
+    screen = window.gui.GetDC(0)
+    try:
+        source = win32ui.CreateDCFromHandle(screen)
+        drawing = source.CreateCompatibleDC()
+        image = win32ui.CreateBitmap()
+        try:
+            image.CreateCompatibleBitmap(source, width, height)
+            drawing.SelectObject(image)
+            drawing.BitBlt((0, 0), (width, height), source, (left, top), win32con.SRCCOPY)
+            dc = drawing.GetSafeHdc()
+            yield lambda x, y: window.get_pixel(dc, x - left, y - top)
+        finally:
+            drawing.DeleteDC()
+            if image.GetHandle():
+                window.gui.DeleteObject(image.GetHandle())
+    finally:
+        window.gui.ReleaseDC(0, screen)
 
 
 def save_folder_item(tree, directory):
@@ -279,12 +328,15 @@ class OperatorWindow(PointModeWindow):
             self.check_foreground(root)
             return self.has_focus(control.handle)
 
-        for select, packet in (("{HOME}+{END}", is_name), ("^a", False)):
+        for select, packet in (("^a", True), ("{HOME}+{END}", False)):
             self.click_at(root, control.handle, point)
             if wait_stable(focused, 1, 0.1) is None:
                 continue
             # Let the Delphi edit receive normal keyboard and focus events.
-            self.keyboard.send_keys(select + value, vk_packet=packet)
+            self.keyboard.send_keys(select)
+            if not focused():
+                raise WorkflowError("采集设置输入框失去焦点，未写入")
+            self.keyboard.send_keys(value, vk_packet=packet)
             if wait_stable(lambda: focused() and setting_matches(label, control.window_text(), value), 1.5, 0.1):
                 if not focused():
                     raise WorkflowError("采集设置输入框失去焦点，未发送 Tab")
@@ -314,18 +366,14 @@ class OperatorWindow(PointModeWindow):
 
     def result_name_ink(self, grid):
         left, top, right, bottom = self.gui.GetWindowRect(grid)
-        corners = ((left + 48, top + 3), (left + 170, top + 18))
+        corners = ((left + 48, top + 3), (left + 170, top + 16))
         if corners[1][0] >= right or corners[1][1] >= bottom:
             return None
         if any(self.gui.WindowFromPoint(point) != grid for point in corners):
             return None
-        dc = self.gui.GetDC(0)
-        try:
-            pixels = (self.get_pixel(int(dc), x, y)
-                      for y in range(top + 3, top + 19) for x in range(left + 48, left + 171))
+        with screen_pixels(self, (left + 48, top + 3, left + 171, top + 17)) as pixel:
+            pixels = (pixel(x, y) for y in range(top + 3, top + 17) for x in range(left + 48, left + 171))
             return count_dark_pixels(pixels)
-        finally:
-            self.gui.ReleaseDC(0, dc)
 
     def clear_results(self, root):
         self.check_foreground(root)
@@ -338,44 +386,42 @@ class OperatorWindow(PointModeWindow):
         if not (0 <= panel_left - right <= 10 and panel_top <= top + 4
                 and top + 15 < panel_bottom and panel_right - panel_left == 45):
             raise WorkflowError("红色 × 所在区域与现场布局不一致")
-        dc = self.gui.GetDC(0)
-        try:
-            pixel = lambda x, y: self.get_pixel(int(dc), x, y)
+        with screen_pixels(self, (panel_left, panel_top, panel_right, panel_bottom)) as pixel:
             centers = ((panel_left + 22, top + 10), (panel_left + 20, panel_bottom - 75))
             hits = {point for x, y in centers if (point := find_red_cross(pixel, x, y))}
-        finally:
-            self.gui.ReleaseDC(0, dc)
         if not hits or any(abs(x - a) > 3 or abs(y - b) > 3 for x, y in hits for a, b in hits):
             raise WorkflowError(f"未唯一识别到结果列表右侧的红色 ×（结果顶部={top}，右栏底部={panel_bottom}）")
         point = min(hits)
         before_ink = self.result_name_ink(grid)
+        after_ink = None
+        print(f"清空结果：红 × {point}，首行谱名深色像素={before_ink}。", flush=True)
         self.click_at(root, panel, point)
         # Check the icon in its normal state, after moving off the hover area.
         self.mouse.move(coords=(point[0] - 45, point[1]))
 
         def cleared():
+            nonlocal after_ink
             if not self.gui.IsWindowEnabled(root) or self.running():
                 return False
+            self.check_foreground(root)
             current_grid = self.result_grid(root)
             if not current_grid:
                 return True
-            self.check_foreground(root)
             # Some versions keep the red X and the empty grid visible after clearing.
-            if before_ink is not None and before_ink >= 12 and self.result_name_ink(current_grid) == 0:
-                return True
+            after_ink = self.result_name_ink(current_grid)
+            if after_ink is not None:
+                return after_ink <= 2 and before_ink is not None and before_ink >= 12
             if self.gui.WindowFromPoint(point) != panel:
                 return False
-            dc = self.gui.GetDC(0)
-            try:
-                x, y = point
-                colors = (self.get_pixel(int(dc), px, py)
-                          for px in range(x - 6, x + 7) for py in range(y - 6, y + 7))
+            x, y = point
+            with screen_pixels(self, (x - 6, y - 6, x + 7, y + 7)) as pixel:
+                colors = (pixel(px, py) for px in range(x - 6, x + 7) for py in range(y - 6, y + 7))
                 return all(color != 0xFFFFFFFF and not is_red(color) for color in colors)
-            finally:
-                self.gui.ReleaseDC(0, dc)
 
-        if wait_stable(cleared, 3, 0.5) is None:
-            raise WorkflowError("点击红色 × 后未能确认列表清空")
+        if wait_stable(cleared, 5, 0.5) is None:
+            raise WorkflowError(f"点击红色 × 后未能确认列表清空（首行深色像素 {before_ink} → {after_ink}，"
+                                f"原列表顶部={top}）")
+        print(f"已确认结果清空，首行深色像素 {before_ink} → {after_ink}。", flush=True)
 
     def select_save_folder(self, root, directory):
         self.check_foreground(root)
@@ -420,6 +466,27 @@ class OperatorWindow(PointModeWindow):
             handle, point = result
         else:
             handle, point = self.locate(root, action)
+        if action == "settings-ok":
+            self.check_foreground(root)
+            rect = self.gui.GetWindowRect(handle)
+            with screen_pixels(self, rect) as pixel:
+                caption = ok_caption_center(rect, pixel)
+            first = caption or point
+            print(f"采集设置 OK：底栏={rect}，文字中心={caption}，点击={first}。", flush=True)
+            self.click_at(root, handle, first)
+            if wait_stable(lambda: self.popup(SETTINGS_CLASS) != root, 1, 0):
+                return
+            # One bounded retry, only on the exact same visible, unobscured footer.
+            if self.popup(SETTINGS_CLASS) != root or self.locate(root, action)[0] != handle:
+                return
+            if self.gui.GetWindowRect(handle) != rect:
+                return
+            retry = (first[0] + 12, first[1]) if caption else (rect[0] + 172, point[1])
+            print(f"采集设置弹窗仍在，底栏内重试 OK {retry}。", flush=True)
+            self.click_at(root, handle, retry)
+            return
+        if action == "export-save":
+            print(f"Spectrum → Save：菜单={self.gui.GetWindowRect(handle)}，点击={point}。", flush=True)
         self.click_at(root, handle, point)
 
     def click_at(self, root, handle, point):
@@ -475,12 +542,16 @@ class OperatorWindow(PointModeWindow):
         return read_stage_strip(strip)
 
 
+def is_dark(pixel):
+    return all(((pixel >> shift) & 255) < 115 for shift in (0, 8, 16))
+
+
 def count_dark_pixels(pixels):
     count = 0
     for pixel in pixels:
         if pixel == 0xFFFFFFFF:
             return None
-        if all(((pixel >> shift) & 255) < 115 for shift in (0, 8, 16)):
+        if is_dark(pixel):
             count += 1
     return count
 
@@ -572,9 +643,13 @@ def selected_names(text, expected):
         names = re.findall(r'"([^"]+)"', value)
     else:
         names = [value]
-    if len(names) != len(expected) or {item.casefold() for item in names} != expected:
+    # Bruker can hide extensions even when the selected type is explicitly *.spx.
+    # Normalize for comparison only. Leave the native filename field untouched.
+    actual = {item.casefold() if item.casefold().endswith(".spx") else item.casefold() + ".spx"
+              for item in names}
+    if len(names) != len(expected) or actual != expected:
         sample = ", ".join(names[:6])[:240] or "空"
-        missing = ", ".join(sorted(expected - {item.casefold() for item in names})[:5])
+        missing = ", ".join(sorted(expected - actual)[:5])
         raise WorkflowError(f"保存已停止。预期 {len(expected)} 条，选中 {sum(bool(n) for n in names)} 条"
                             f"（示例：{sample}）。缺少：{missing or '无'}。请检查 Ctrl+A 和采集次数")
     return names
@@ -653,6 +728,15 @@ def operate(args):
     if window.running():
         raise WorkflowError("循环采集正在运行，请等待整组结束")
     action = args.action
+    if action == "stage-read":
+        print("请在 4 秒内切回 POINT MODE 主窗口，保持顶部 Stage 状态行可见。", flush=True)
+        time.sleep(4)
+        position = window.stage_position()
+        if not position:
+            raise WorkflowError("无法独立读取 Stage 状态行")
+        x, y, z = position
+        print(f"Stage 状态行：X={x} mm，Y={y} mm，Z={z} mm。只读完成。")
+        return
     popup_class, titles = {
         "stage-go": (STAGE, ("CONFIGURATION STAGE",)),
         "save-point": (SAVE, SAVE_TITLES),

@@ -9,6 +9,7 @@ import sys
 
 from .actions import operate
 from .core import Workflow, WorkflowError, load_batch
+from .exports import archive_existing_point
 from .probe import inspect
 from .preset import preset
 from .run_two import run_scan
@@ -110,7 +111,8 @@ def main():
                        help="在操作员确认已到位并核对参数后，按日志布局自动点击一次 Acquire")
     actions = commands.add_parser("point-action", help="预览或执行一次 Point Mode 界面动作")
     point_actions = actions.add_subparsers(dest="action", required=True)
-    for name in ("settings", "acquire", "stage-open", "stage-go", "select-all", "export-arrow", "export-save", "save-point"):
+    for name in ("settings", "acquire", "stage-open", "stage-go", "stage-read", "select-all",
+                 "export-arrow", "export-save", "save-point"):
         action = point_actions.add_parser(name)
         action.add_argument("--pid", required=True, type=int)
         action.add_argument("--apply", action="store_true", help="执行一次；省略时只预览")
@@ -129,6 +131,12 @@ def main():
     add_scan_options(scan)
     scan.add_argument("--distance-mm", required=True, help="首点到终点的正距离 (mm)")
     commands.add_parser("scan-ui", help="打开总距离测量参数窗口")
+    archive = commands.add_parser("archive-point", help="仅补归档已导出的一个点，不连接 Bruker")
+    archive.add_argument("--output-root", required=True, type=Path)
+    archive.add_argument("--material", required=True)
+    archive.add_argument("--point", required=True, help="点位名，例如 7973-1")
+    archive.add_argument("--count", type=int, required=True)
+    archive.add_argument("--apply", action="store_true", help="执行移动，省略时只核验并预览")
     args = parser.parse_args()
     if args.command == "inspect" and (
         args.pid <= 0 or not 0 <= args.depth <= 20 or args.max_controls <= 0 or args.timeout <= 0
@@ -139,6 +147,10 @@ def main():
     ):
         probe.error("--at-cursor 只支持 win32，且不能同时按标题或类名过滤")
     try:
+        if args.command == "archive-point":
+            with instance_lock():
+                archive_existing_point(args.output_root, args.material, args.point, args.count, apply=args.apply)
+            return 0
         if args.command in ("run-two-points", "run-scan"):
             with instance_lock():
                 run_scan(args, getattr(args, "distance_mm", None))

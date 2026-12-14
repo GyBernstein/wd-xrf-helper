@@ -12,7 +12,7 @@ from wd_xrf_helper.run_two import (
 )
 from wd_xrf_helper.scan_dialog import scan_distance
 from wd_xrf_helper.stage_status import parse_stage_position
-from wd_xrf_helper.watch_point import spectrum_filenames
+from wd_xrf_helper.watch_point import SpectrumFiles, spectrum_filenames
 
 
 class TwoPointTest(unittest.TestCase):
@@ -214,6 +214,40 @@ class TwoPointTest(unittest.TestCase):
             self.execute()
         self.sequence.move.assert_not_called()
         self.sequence.acquire_and_save.assert_called_once()
+
+    @patch("builtins.print")
+    def test_auto_archives_before_unconfirmed_clear_and_does_not_move(self, _):
+        self.args.archive = self.args.flat_output = True
+        self.args.material = "t005"
+        self.args.count = 2
+        self.args.mode = "auto"
+        plan = plan_scan(self.args)
+        name = plan.name_at(0)
+        for filename in spectrum_filenames(name, 2):
+            path = plan.directory / filename
+            path.write_text(f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
+                            '<Channels>1,2</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
+        self.window.clear_results.side_effect = WorkflowError("未能确认列表清空")
+        with (
+            patch("wd_xrf_helper.run_two.acquire_and_save", return_value=SpectrumFiles(plan.directory, name, 2)),
+            patch("wd_xrf_helper.run_two.prepare_settings"),
+            patch("wd_xrf_helper.run_two.position_next_point") as move,
+            self.assertRaisesRegex(WorkflowError, "未能确认列表清空"),
+        ):
+            execute_scan(self.window, self.args, plan, self.sequence.operator_input, focus=False)
+        self.assertFalse(path.exists())
+        self.assertEqual(["7973-1-1.spx", "7973-1-2.spx"],
+                         sorted(p.name for p in (plan.directory / "t005/7973-1").iterdir()))
+        move.assert_not_called()
+        self.sequence.operator_input.assert_not_called()
+
+    @patch("builtins.print")
+    def test_archive_failure_preserves_results(self, _):
+        destination = self.args.output_root / "RB23001/7973-1"
+        with self.assertRaisesRegex(WorkflowError, "文件不完整"):
+            clear_saved_results(self.window, self.args, self.args.output_root, "7973-1", None, archive_to=destination)
+        self.assertFalse(destination.exists())
+        self.window.clear_results.assert_not_called()
 
     @patch("builtins.print")
     def test_incomplete_files_block_clearing(self, _):

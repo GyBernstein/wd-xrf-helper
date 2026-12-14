@@ -12,12 +12,17 @@ from .core import WorkflowError, decimal
 
 _OCR_COMMAND = r"""
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$step = 'WinRT'
+trap {
+    [Console]::Error.WriteLine("$step - " + $_.Exception.GetBaseException().Message)
+    exit 1
+}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
 $fileType = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
-$accessMode = [Windows.Storage.FileAccessMode, Windows.Storage, ContentType=WindowsRuntime]
-$streamType = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$streamType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
 $decoderType = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $transformType = [Windows.Graphics.Imaging.BitmapTransform, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $bitmapType = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
@@ -34,19 +39,28 @@ function Wait-WinRt($operation, [Type]$type) {
     $task.GetAwaiter().GetResult()
 }
 
+$step = 'OCR language'
 $engine = $engineType::TryCreateFromLanguage($languageType::new('en-US'))
 if ($null -eq $engine) { $engine = $engineType::TryCreateFromUserProfileLanguages() }
 if ($null -eq $engine) { throw 'No Windows OCR language is installed.' }
 
+$step = 'OpenReadAsync'
 $file = Wait-WinRt ($fileType::GetFileFromPathAsync($env:WD_XRF_STAGE_STRIP)) $fileType
-$stream = Wait-WinRt ($file.OpenAsync($accessMode::Read)) $streamType
+$stream = Wait-WinRt ($file.OpenReadAsync()) $streamType
+$step = 'BitmapDecoder'
 $decoder = Wait-WinRt ($decoderType::CreateAsync($stream)) $decoderType
-$scale = $transformType::new()
-$scale.ScaledWidth = $decoder.PixelWidth * 2
-$scale.ScaledHeight = $decoder.PixelHeight * 2
-$bitmap = Wait-WinRt ($decoder.GetSoftwareBitmapAsync(
-    'Gray8', 'Ignore', $scale, 'IgnoreExifOrientation', 'DoNotColorManage'
-)) $bitmapType
+$step = 'GetSoftwareBitmapAsync'
+try {
+    $scale = $transformType::new()
+    $scale.ScaledWidth = $decoder.PixelWidth * 2
+    $scale.ScaledHeight = $decoder.PixelHeight * 2
+    $bitmap = Wait-WinRt ($decoder.GetSoftwareBitmapAsync(
+        'Gray8', 'Ignore', $scale, 'IgnoreExifOrientation', 'DoNotColorManage'
+    )) $bitmapType
+} catch {
+    $bitmap = Wait-WinRt ($decoder.GetSoftwareBitmapAsync()) $bitmapType
+}
+$step = 'RecognizeAsync'
 $result = Wait-WinRt ($engine.RecognizeAsync($bitmap)) $resultType
 [Console]::WriteLine($result.Text)
 """
@@ -95,10 +109,13 @@ def read_stage_strip(rect):
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         command = b64encode(_OCR_COMMAND.encode("utf-16-le")).decode("ascii")
         output = subprocess.run(
-            [str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+            [str(powershell), "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", command],
             env=os.environ | {"WD_XRF_STAGE_STRIP": str(path)}, capture_output=True,
             encoding="utf-8", errors="replace", timeout=6, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if output.returncode:
             raise WorkflowError(f"Windows 无法识别 Stage 状态行：{output.stderr.strip()[:240]}")
-        return parse_stage_position(output.stdout)
+        position = parse_stage_position(output.stdout)
+        if not position:
+            raise WorkflowError(f"Stage 状态行未读到唯一的 X/Y/Z，OCR 返回 {output.stdout.strip()[:150]!r}")
+        return position
