@@ -62,7 +62,7 @@ try {
 }
 $step = 'RecognizeAsync'
 $result = Wait-WinRt ($engine.RecognizeAsync($bitmap)) $resultType
-[Console]::WriteLine($result.Text)
+[IO.File]::WriteAllText($env:WD_XRF_STAGE_RESULT, $result.Text, [Text.UTF8Encoding]::new($false))
 """
 
 _COORDINATES = re.compile(r"(?<![A-Za-z])X\s*[:=]\s*(-?\d+\.\d{2,3})\s*(?:mm)?\s*"
@@ -105,17 +105,22 @@ def capture_strip(rect, path):
 def read_stage_strip(rect):
     with TemporaryDirectory() as folder:
         path = Path(folder) / "stage.bmp"
+        result = Path(folder) / "stage.txt"
         capture_strip(rect, path)
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         command = b64encode(_OCR_COMMAND.encode("utf-16-le")).decode("ascii")
         output = subprocess.run(
             [str(powershell), "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", command],
-            env=os.environ | {"WD_XRF_STAGE_STRIP": str(path)}, capture_output=True,
+            env=os.environ | {"WD_XRF_STAGE_STRIP": str(path), "WD_XRF_STAGE_RESULT": str(result)},
+            capture_output=True,
             encoding="utf-8", errors="replace", timeout=6, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if output.returncode:
             raise WorkflowError(f"Windows 无法识别 Stage 状态行：{output.stderr.strip()[:240]}")
-        position = parse_stage_position(output.stdout)
+        if not result.is_file():
+            raise WorkflowError("Windows OCR 未返回 Stage 识别结果")
+        text = result.read_text(encoding="utf-8-sig").strip()
+        position = parse_stage_position(text)
         if not position:
-            raise WorkflowError(f"Stage 状态行未读到唯一的 X/Y/Z，OCR 返回 {output.stdout.strip()[:150]!r}")
+            raise WorkflowError(f"Stage 状态行未读到唯一的 X/Y/Z，OCR 返回 {text[:150]!r}")
         return position

@@ -11,6 +11,7 @@ import time
 from .core import WorkflowError, decimal, identifier
 from .exports import find_point_directory, move_saved_group, verify_saved_spectra
 from .preset import NAME_CLASS, SETTINGS_CLASS, setting_matches, unique
+from .stage_digits import read_stage_digits
 from .stage_status import parse_stage_position, read_stage_strip
 from .watch_point import PointModeWindow, SpectrumFiles, spectrum_filenames, validate_point_options, wait_stable
 
@@ -537,8 +538,15 @@ class OperatorWindow(PointModeWindow):
             pass
         left, top, right, bottom = self.gui.GetWindowRect(handle)
         strip = (left, top + 59, min(right, left + 720), bottom - 1)
-        if self.gui.WindowFromPoint((left + 172, top + 71)) != handle:
+        if any(self.gui.WindowFromPoint((left + dx, top + 71)) != handle for dx in (172, 335, 525)):
             raise WorkflowError("Stage 状态行被遮挡")
+        # The status grid is owner-drawn. Match the coordinate text directly
+        # before launching Windows OCR. Do not pass the planned X to the reader.
+        digits = (left + 174, strip[1], left + 551, strip[3])
+        with screen_pixels(self, digits) as pixel:
+            position = read_stage_digits(digits, pixel)
+        if position:
+            return position
         return read_stage_strip(strip)
 
 
@@ -595,13 +603,22 @@ def calculate_stage_target(current, step, minimum, maximum, max_step):
 def move_stage(window, root, args, *, verified_x=None):
     start, target = calculate_stage_target(args.actual_x, args.step_x, args.x_min, args.x_max, args.max_step)
     fields = window.stage_fields(root)
-    initial = tuple(field.window_text().strip() for field in fields)
-    for readback in initial:
-        decimal(readback)
-    displayed_x = decimal(initial[0])
+
+    def read_fields():
+        values = tuple(field.window_text().strip() for field in fields)
+        return values if all(values) else None
+
+    initial = wait_stable(read_fields, 4, 0.5) if verified_x is not None else read_fields()
+    if not initial:
+        raise WorkflowError("Stage 弹窗未读到稳定的 X/Y/Z，未写入或移动")
+    position = tuple(map(decimal, initial))
+    displayed_x = position[0]
     current_x = start if verified_x is None else verified_x
-    if abs(displayed_x - current_x) > decimal("0.01"):
-        raise WorkflowError("弹窗 X 与人工核对的当前实际 X 相差超过 0.01 mm")
+    if max(abs(displayed_x - current_x), abs(displayed_x - start)) > decimal("0.01"):
+        raise WorkflowError(f"Stage 弹窗 X={displayed_x} 与上一点 X={current_x} 或计划起点 {start} "
+                            "相差超过 0.01 mm，未写入或移动")
+    if abs(target - displayed_x) <= abs(displayed_x - start):
+        raise WorkflowError("弹窗 X 已在目标附近，无法区分当前位置与下一点，未移动")
     if ((args.x_min is not None and not decimal(args.x_min) <= displayed_x <= decimal(args.x_max))
             or abs(target - displayed_x) > decimal(args.max_step)):
         raise WorkflowError("按载台当前值计算的移动超出 X 范围或单次步长上限")
@@ -615,6 +632,7 @@ def move_stage(window, root, args, *, verified_x=None):
         raise WorkflowError("X 读回或 Y/Z 校验失败，未点击 Go!")
     window.click(root, "stage-go")
     print("已点击一次 Go!。等待实际到位确认。")
+    return position
 
 
 def export_directory(prefix, material, today=None):

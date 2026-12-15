@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 from wd_xrf_helper.core import WorkflowError
 from wd_xrf_helper.run_two import (
     acquire_and_save, clear_saved_results, execute_scan, manual_step, plan_scan, position_next_point,
-    prepare_settings, read_start_x,
+    prepare_settings, read_start_x, run_scan,
 )
 from wd_xrf_helper.scan_dialog import scan_distance
 from wd_xrf_helper.stage_status import parse_stage_position
@@ -99,13 +99,11 @@ class TwoPointTest(unittest.TestCase):
     def test_stage_can_use_independent_stable_position_without_prompt(self, _):
         self.args.auto_position = True
         self.window.popup.return_value = 44
-        self.window.stage_position.side_effect = [
-            (Decimal("118.87"), Decimal("3"), Decimal("4")),
-            (Decimal("119.37"), Decimal("3"), Decimal("4")),
-        ]
+        before = (Decimal("118.872"), Decimal("3"), Decimal("4"))
+        self.window.stage_position.return_value = (Decimal("119.37"), Decimal("3"), Decimal("4"))
         with (
             patch("wd_xrf_helper.run_two.open_popup", return_value=44),
-            patch("wd_xrf_helper.run_two.move_stage") as move,
+            patch("wd_xrf_helper.run_two.move_stage", return_value=before) as move,
             patch("wd_xrf_helper.run_two.await_point_mode"),
             patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read()),
         ):
@@ -123,20 +121,96 @@ class TwoPointTest(unittest.TestCase):
         self.assertIsNone(parse_stage_position("X: 12010 mm  Y: 74.55 mm  Z: 106.77 mm"))
 
     @patch("builtins.print")
-    def test_automatic_mode_stops_without_prompt_or_go_when_position_unreadable(self, _):
+    def test_automatic_mode_opens_stage_but_does_not_move_on_wrong_start(self, _):
         self.args.auto_position = True
-        self.window.stage_position.return_value = None
-        with (
-            patch("wd_xrf_helper.run_two.open_popup") as open_stage,
-            patch("wd_xrf_helper.run_two.move_stage") as move,
-        ):
-            with self.assertRaisesRegex(WorkflowError, "移动前未能独立"):
+        self.window.stage_fields.return_value = fields = [Mock(), Mock(), Mock()]
+        for field, value in zip(fields, ("119.372", "3", "4")):
+            field.window_text.return_value = value
+        with patch("wd_xrf_helper.run_two.open_popup", return_value=44) as open_stage:
+            with self.assertRaisesRegex(WorkflowError, "弹窗 X"):
                 position_next_point(self.window, self.args, self.plan.start_x,
                                     self.plan.start_x, self.plan.x_at(1), None)
-        open_stage.assert_not_called()
-        move.assert_not_called()
+        open_stage.assert_called_once()
+        fields[0].set_edit_text.assert_not_called()
+        self.window.click.assert_not_called()
+        self.window.stage_position.assert_not_called()
         with self.assertRaisesRegex(WorkflowError, "清空结果"):
             manual_step("清空结果", "手动清空", None, Mock(), error=WorkflowError("列表未清空"))
+
+    @patch("builtins.print")
+    def test_scan_ui_reads_dialog_before_each_step_and_checks_actual_position_after_close(self, _):
+        self.args.mode = "auto"
+        self.args.auto_position = self.args.flat_output = True
+        self.args.x_direction, self.args.step_x, self.args.count = "decrease", "2", 2
+        self.args.x_min = self.args.x_max = self.args.actual_x = self.args.max_step = None
+        events = []
+        self.window.main = 1
+        opened = False
+        fields = [Mock(), Mock(), Mock()]
+        for field, value in zip(fields, ("200.000", "87.950", "106.050")):
+            field.window_text.return_value = value
+
+        def write_x(value):
+            events.append(value)
+            fields[0].window_text.return_value = value
+
+        def click(handle, action):
+            nonlocal opened
+            events.append(action)
+            if action == "stage-open":
+                self.assertFalse(opened)
+                opened = True
+            elif action == "stage-close":
+                opened = False
+
+        def status():
+            self.assertFalse(opened)
+            events.append("check")
+            return tuple(Decimal(f.window_text()) for f in fields)
+
+        fields[0].set_edit_text.side_effect = write_x
+        self.window.click.side_effect = click
+        self.window.popup.side_effect = lambda *_: 44 if opened else None
+        self.window.stage_fields.return_value = fields
+        self.window.stage_position.side_effect = status
+        with (
+            patch("wd_xrf_helper.run_two.OperatorWindow", return_value=self.window),
+            patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read() or None),
+            patch("wd_xrf_helper.run_two.prepare_settings"),
+            patch("wd_xrf_helper.run_two.acquire_and_save", side_effect=lambda *_: events.append("acquire")),
+            patch("wd_xrf_helper.run_two.clear_saved_results", side_effect=lambda *a, **k: events.append("clear")),
+        ):
+            run_scan(self.args, "4", confirm=self.sequence.operator_input, from_dialog=True)
+        self.assertEqual(events, [
+            "stage-open", "stage-close", "acquire", "clear",
+            "stage-open", "198.000", "stage-go", "stage-close", "check", "acquire", "clear",
+            "stage-open", "196.000", "stage-go", "stage-close", "check", "acquire", "clear",
+        ])
+        self.sequence.operator_input.assert_not_called()
+        for field in fields[1:]:
+            field.set_edit_text.assert_not_called()
+
+    @patch("builtins.print")
+    def test_unverified_motion_never_repeats_go_or_proceeds_to_acquire(self, _):
+        self.args.auto_position = True
+        self.args.mode = "auto"
+        self.window.popup.return_value = 44
+        before = tuple(map(Decimal, ("118.872", "3", "4")))
+        for result in (WorkflowError("OCR 返回空"), before, (Decimal("119.37"), Decimal(5), Decimal(4))):
+            self.window.stage_position.side_effect = [result]
+            with (
+                patch("wd_xrf_helper.run_two.open_popup", return_value=44),
+                patch("wd_xrf_helper.run_two.move_stage", return_value=before) as move,
+                patch("wd_xrf_helper.run_two.await_point_mode"),
+                patch("wd_xrf_helper.run_two.wait_stable", side_effect=lambda read, *_: read() or None),
+                patch("wd_xrf_helper.run_two.prepare_settings"),
+                patch("wd_xrf_helper.run_two.acquire_and_save") as acquire,
+                patch("wd_xrf_helper.run_two.clear_saved_results"),
+                self.assertRaisesRegex(WorkflowError, "未能确认实际到位"),
+            ):
+                execute_scan(self.window, self.args, self.plan, focus=False)
+            move.assert_called_once()
+            acquire.assert_called_once()
 
     def test_archived_point_collision_stops_the_scan_during_planning(self):
         self.args.archive = True

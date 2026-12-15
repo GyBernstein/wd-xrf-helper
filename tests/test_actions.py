@@ -457,6 +457,7 @@ class PointActionsTest(unittest.TestCase):
         z.window_text.return_value = "112.509"
         args = SimpleNamespace(actual_x="119.372", step_x="0.5", x_min="118",
                                x_max="120", max_step="0.510", apply=True)
-        move_stage(window, 4, args, verified_x=decimal("119.37"))
+        with patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()):
+            move_stage(window, 4, args, verified_x=decimal("119.37"))
         x.set_edit_text.assert_called_once_with("119.872")
         window.click.assert_called_once_with(4, "stage-go")

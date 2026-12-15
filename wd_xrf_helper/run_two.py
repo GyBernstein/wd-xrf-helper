@@ -285,25 +285,18 @@ def clear_saved_results(window, args, directory, name, confirm, *, files=None, a
 def position_next_point(window, args, start, previous_actual, target, confirm):
     switch_seconds = 4
     readback = None
-    before = None
     closed_for_readback = False
     error = None
-    if getattr(args, "auto_position", False):
-        try:
-            before = window.stage_position()
-        except Exception as exc:
-            error = exc
-            print(f"无法自动读取 Stage 状态：{exc}", flush=True)
-    if before is None and confirm is None:
-        raise WorkflowError(f"全自动已停止，移动前未能独立读到 Stage 实际坐标：{error or '状态行无读数'}") from error
     try:
-        if before and abs(before[0] - previous_actual) > POSITION_TOLERANCE:
-            raise WorkflowError(f"Stage 实际 X={before[0]} 与上一点 {previous_actual} 不一致")
+        # Open the same dialog as for the first point. Its fields are the baseline
+        # only before editing. The target field cannot confirm a completed move.
+        window.restore_main_focus()
+        print(f"打开 Stage 读取当前坐标，目标 X={target:.3f} mm。", flush=True)
         stage = open_popup(window, window.main, "stage-open", STAGE, STAGE_TITLES)
         max_step = args.max_step if args.max_step is not None else abs(decimal(args.step_x))
         motion = Namespace(**(vars(args) | {"actual_x": start, "max_step": max_step}))
-        move_stage(window, stage, motion, verified_x=previous_actual)
-        if before:
+        before = move_stage(window, stage, motion, verified_x=previous_actual)
+        if getattr(args, "auto_position", False):
             # The modal Stage window can cover the device status row.
             def ready_to_read():
                 popup = window.popup(STAGE, STAGE_TITLES)
@@ -318,9 +311,20 @@ def position_next_point(window, args, start, previous_actual, target, confirm):
             await_point_mode(window, STAGE)
             window.restore_main_focus()
             closed_for_readback = True
+            last_position = None
 
             def arrived():
-                current = window.stage_position()
+                nonlocal error, last_position
+                try:
+                    current = window.stage_position()
+                except WorkflowError as exc:
+                    # UI can still be repainting after Close. Retry reads only.
+                    error = exc
+                    return None
+                error = None
+                if current and current != last_position:
+                    print(f"Stage 状态行 X={current[0]}，Y={current[1]}，Z={current[2]} mm。", flush=True)
+                    last_position = current
                 return (current and abs(current[0] - target) <= POSITION_TOLERANCE
                         and abs(current[0] - target) < abs(current[0] - previous_actual)
                         and all(abs(a - b) <= POSITION_TOLERANCE for a, b in zip(current[1:], before[1:]))
@@ -427,6 +431,7 @@ def read_start_x(window, confirm=input):
             raise WorkflowError("未读到稳定的 Stage X")
         window.click(stage, "stage-close")
         await_point_mode(window, STAGE)
+        window.restore_main_focus()
         print(f"从 Stage 读取首点实际 X={readback[0]} mm。", flush=True)
         return readback[0]
     except Exception as exc:
