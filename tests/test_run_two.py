@@ -282,6 +282,27 @@ class TwoPointTest(unittest.TestCase):
         self.assertEqual(self.plan.directory, verify_export.call_args.args[1].directory)
         self.assertEqual(3, len(verify_export.call_args.args[1].expected))
 
+    @patch("builtins.print")
+    def test_single_scan_requires_completion_before_saving_or_moving(self, _):
+        self.args.count = 1
+        self.args.mode = "auto"
+        with (
+            patch("wd_xrf_helper.run_two.observe_single", side_effect=[None, WorkflowError("单次采集超时")]) as single,
+            patch("wd_xrf_helper.run_two.observe_cycle") as cycle,
+            patch("wd_xrf_helper.run_two.prepare_settings"),
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.run_two.save_current_results") as save,
+            patch("wd_xrf_helper.run_two.clear_saved_results") as clear,
+            patch("wd_xrf_helper.run_two.position_next_point") as move,
+            self.assertRaisesRegex(WorkflowError, "单次采集超时"),
+        ):
+            execute_scan(self.window, self.args, self.plan, focus=False)
+        self.assertEqual(2, single.call_count)
+        cycle.assert_not_called()
+        save.assert_called_once()
+        clear.assert_called_once()
+        move.assert_called_once()
+
     def test_does_not_move_when_clear_is_unconfirmed(self):
         self.sequence.clear.side_effect = WorkflowError("未清空")
         with self.assertRaisesRegex(WorkflowError, "未清空"):

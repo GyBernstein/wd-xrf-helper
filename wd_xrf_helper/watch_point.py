@@ -148,6 +148,59 @@ def wait_stable(read, seconds, stable_seconds, *, clock=time.monotonic, sleep=ti
     return None
 
 
+def observe_single(window, start_timeout, cycle_timeout, emit=print):
+    """Some M4 versions skip the cyclic progress dialog at Count=1."""
+    if window.running():
+        raise WorkflowError("已有采集正在运行")
+    window.check_foreground(window.main)
+    toolbar, _ = window.locate(window.main, "acquire")
+    left, top, _, _ = window.gui.GetWindowRect(toolbar)
+    # Keep hover effects and tooltips out of both reference and measurement.
+    park = (left + 5, top + 5)
+    window.mouse.move(coords=park)
+    idle = wait_stable(lambda: window.acquire_caption(toolbar), 3, 0.5)
+    if not idle or len(idle) < 20:
+        raise WorkflowError("无法读取空闲 Acquire 按钮，未启动单次采集")
+    if window.result_present() is not False:
+        raise WorkflowError("单次采集前结果列表非空或被遮挡，未点击 Acquire")
+    window.click(window.main, "acquire")
+    window.mouse.move(coords=park)
+    cyclic = False
+
+    def started():
+        nonlocal cyclic
+        if window.running():
+            cyclic = True
+        if cyclic:
+            return "循环窗口"
+        caption = window.acquire_caption(toolbar)
+        if caption is not None and len(caption ^ idle) >= len(idle) * 0.45:
+            return "Acquire 按钮变化"
+        return None
+
+    signal = wait_stable(started, start_timeout, 0.5)
+    if not signal:
+        raise WorkflowError("未观察到循环窗口或 Acquire 按钮持续变化，无法确认单次采集启动，不重发 Acquire")
+    emit(f"已观察到单次采集开始（{signal}），等待空闲和新光谱。", flush=True)
+
+    def finished():
+        nonlocal cyclic
+        if window.running():
+            cyclic = True
+            return False
+        if not window.gui.IsWindowEnabled(window.main):
+            return False
+        if not cyclic:
+            caption = window.acquire_caption(toolbar)
+            if caption is None or len(caption ^ idle) > len(idle) * 0.10:
+                return False
+        return window.result_present() is True
+
+    if not wait_stable(finished, cycle_timeout, 1.5):
+        raise WorkflowError("单次采集超时，未确认采集结束且出现新光谱，保留结果")
+    emit("单次采集结束，已观察到新增光谱，继续核对谱名。", flush=True)
+
+
 def observe_cycle(window, start_timeout, cycle_timeout, emit=print, *, trigger=None):
     if window.running():
         raise WorkflowError("已有循环在运行，请在下一次点击 Acquire 前启动监视")

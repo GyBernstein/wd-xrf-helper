@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wd_xrf_helper.core import WorkflowError
-from wd_xrf_helper.watch_point import SpectrumFiles, monitor_point, observe_cycle, wait_stable
+from wd_xrf_helper.watch_point import SpectrumFiles, monitor_point, observe_cycle, observe_single, wait_stable
 
 
 class FakeClock:
@@ -16,6 +16,58 @@ class FakeClock:
 
     def sleep(self, seconds):
         self.now += seconds
+
+
+class SingleAcquisitionTest(unittest.TestCase):
+    def setUp(self):
+        clock = self.clock = FakeClock()
+        window = self.window = Mock()
+        window.running.return_value = False
+        window.locate.return_value = (5, (845, 496))
+        window.gui.GetWindowRect.return_value = (571, 465, 1081, 516)
+        self.idle = frozenset(range(125))
+        window.acquire_caption.side_effect = lambda _: self.idle if clock.now < 1 or clock.now >= 65 else frozenset()
+        window.result_present.side_effect = lambda: clock.now >= 2
+        self.enterContext(patch("wd_xrf_helper.watch_point.wait_stable",
+                                side_effect=lambda read, timeout, stable: wait_stable(
+                                    read, timeout, stable, clock=clock.time, sleep=clock.sleep)))
+
+    def test_no_progress_form_waits_for_acquire_return_despite_early_result(self):
+        observe_single(self.window, 15, 120, Mock())
+        self.assertGreaterEqual(self.clock.now, 66.5)
+        self.window.click.assert_called_once_with(self.window.main, "acquire")
+
+    def test_cyclic_form_still_works_when_caption_does_not_change(self):
+        self.window.running.side_effect = lambda: 1 <= self.clock.now < 5
+        self.window.acquire_caption.side_effect = None
+        self.window.acquire_caption.return_value = self.idle
+        observe_single(self.window, 15, 60, Mock())
+        self.assertGreaterEqual(self.clock.now, 6.5)
+        self.window.click.assert_called_once()
+
+    def test_stale_or_unreadable_list_prevents_trigger(self):
+        for state in (True, None):
+            self.clock.now = 0
+            self.window.result_present.side_effect = None
+            self.window.result_present.return_value = state
+            with self.assertRaisesRegex(WorkflowError, "列表非空"):
+                observe_single(self.window, 15, 60, Mock())
+        self.window.click.assert_not_called()
+
+    def test_occlusion_or_brief_flash_cannot_prove_start(self):
+        self.window.acquire_caption.side_effect = lambda _: (
+            None if self.clock.now > 3 else frozenset() if self.clock.now == 1 else self.idle)
+        with self.assertRaisesRegex(WorkflowError, "无法确认单次采集启动"):
+            observe_single(self.window, 15, 120, Mock())
+        self.window.click.assert_called_once()
+
+    def test_no_new_result_or_still_busy_cannot_prove_completion(self):
+        for timeout in (30, 120):
+            self.clock.now = 0
+            self.window.result_present.side_effect = lambda: timeout == 30 and self.clock.now >= 2
+            with self.assertRaisesRegex(WorkflowError, "未确认采集结束"):
+                observe_single(self.window, 15, timeout, Mock())
+        self.assertEqual(2, self.window.click.call_count)
 
 
 class WatchPointTest(unittest.TestCase):

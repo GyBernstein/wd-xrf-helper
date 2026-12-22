@@ -394,9 +394,9 @@ class PointActionsTest(unittest.TestCase):
         window = Mock()
         window.result_grid.return_value = 2
         window.locate.return_value = (3, None)
-        window.gui.GetParent.return_value = 4
+        window.gui.GetParent.side_effect = {2: 4, 4: 5, 5: 6, 6: 7, 7: 8, 3: 8}.__getitem__
         window.gui.GetWindowRect.side_effect = {2: (613, 1289, 1797, 1368), 3: (1818, 516, 1863, 1371),
-                                                4: (613, 1289, 1815, 1368)}.__getitem__
+                                                4: (613, 1289, 1797, 1368)}.__getitem__
         window.running.return_value = False
         window.result_name_ink.side_effect = [160, 0]
         with (
@@ -406,6 +406,33 @@ class PointActionsTest(unittest.TestCase):
         ):
             OperatorWindow.clear_results(window, 1)
         window.click_at.assert_called_once_with(1, 3, (1840, 1298))
+        window.gui.GetParent.side_effect = {2: 4, 4: 5, 5: 6, 6: 7, 7: 8, 3: 9}.__getitem__
+        with self.assertRaisesRegex(WorkflowError, "间距=21"):
+            OperatorWindow.clear_results(window, 1)
+        window.click_at.assert_called_once()
+
+    def test_dim_cross_with_scrollbar_and_multiple_candidates(self):
+        centers = [(1470, 1038)]
+
+        def pixel(x, y):
+            for cx, cy in centers:
+                if abs(x - cx) == abs(y - cy) <= 3:
+                    return 0x0E05A0
+            return 0xEEEEEE
+
+        self.assertEqual((1470, 1038), find_red_cross(pixel, 1472, 1030, y_bounds=(1018, 1044)))
+        centers.append((1470, 1021))
+        self.assertIsNone(find_red_cross(pixel, 1472, 1038, bottom_anchor=1021))
+
+    def test_caption_samples_text_only_and_ignores_obstruction(self):
+        window = Mock()
+        window.gui.GetWindowRect.return_value = (571, 465, 1081, 516)
+        window.gui.WindowFromPoint.return_value = 42
+        with patch("wd_xrf_helper.actions.screen_pixels", return_value=nullcontext(
+                lambda x, y: 0 if y == 495 else 0xEEEEEE)):
+            self.assertEqual(72, len(OperatorWindow.acquire_caption(window, 42)))
+            window.gui.WindowFromPoint.return_value = 13
+            self.assertIsNone(OperatorWindow.acquire_caption(window, 42))
 
     def test_red_x_detector_rejects_a_red_square(self):
         x, y = 35, 100
@@ -429,8 +456,7 @@ class PointActionsTest(unittest.TestCase):
         window.result_name_ink.return_value = None
         with (
             patch("wd_xrf_helper.actions.screen_pixels", side_effect=lambda *_: nullcontext(window.get_pixel)),
-            patch("wd_xrf_helper.actions.find_red_cross",
-                  side_effect=lambda _, x, y: (2145, 1296) if (x, y) == (2145, 1296) else None),
+            patch("wd_xrf_helper.actions.find_red_cross", return_value=(2145, 1296)),
             patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
         ):
             window.get_pixel.return_value = 0xFFFFFFFF

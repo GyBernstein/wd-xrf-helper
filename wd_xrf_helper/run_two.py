@@ -15,7 +15,7 @@ from .core import WorkflowError, decimal, identifier
 from .exports import archive_directory, archive_saved_group, verified_group
 from .preset import FIRST_CYCLE_NUMBER, SETTINGS_CLASS, fill_fields, locate_fields, verify_fields
 from .watch_point import (
-    SpectrumFiles, await_export, observe_cycle, spectrum_filenames, validate_point_options, wait_stable,
+    SpectrumFiles, await_export, observe_cycle, observe_single, spectrum_filenames, validate_point_options, wait_stable,
 )
 
 STAGE_TITLES = ("CONFIGURATION STAGE",)
@@ -193,7 +193,10 @@ def acquire_and_save(window, args, name, directory, confirm=input):
     filenames = spectrum_filenames(name, args.count)
     print(f"开始测点 {name}（{args.count} 次）。期望文件：{filenames[0]} 到 {filenames[-1]}。", flush=True)
     try:
-        observe_cycle(window, 15, args.cycle_timeout, trigger=lambda: window.click(window.main, "acquire"))
+        if args.count == 1:
+            observe_single(window, 15, args.cycle_timeout)
+        else:
+            observe_cycle(window, 15, args.cycle_timeout, trigger=lambda: window.click(window.main, "acquire"))
         await_point_mode(window)
     except Exception as exc:
         manual_step(f"{name} 采集",

@@ -430,32 +430,68 @@ class OperatorWindow(PointModeWindow):
             pixels = (pixel(x, y) for y in range(top + 3, top + 17) for x in range(left + 48, left + 171))
             return count_dark_pixels(pixels)
 
+    def acquire_caption(self, toolbar):
+        """Sample the text inside Acquire, excluding its hover border and dropdown."""
+        if not self.gui.IsWindowVisible(toolbar) or not self.gui.IsWindowEnabled(self.main):
+            return None
+        rect = self.gui.GetWindowRect(toolbar)
+        if not anchor_point(ANCHORS["acquire"], rect):
+            return None
+        left, top = rect[:2]
+        box = (left + 215, top + 21, left + 287, top + 39)
+        if any(self.gui.WindowFromPoint(p) != toolbar for p in
+               (box[:2], (left + 250, top + 30), (box[2] - 1, box[3] - 1))):
+            return None
+        ink = set()
+        with screen_pixels(self, box) as pixel:
+            for y in range(box[1], box[3]):
+                for x in range(box[0], box[2]):
+                    color = pixel(x, y)
+                    if color == 0xFFFFFFFF:
+                        return None
+                    if is_dark(color):
+                        ink.add((x - left, y - top))
+        return frozenset(ink)
+
+    def result_present(self):
+        grid = self.result_grid(self.main)
+        if not grid:
+            return False
+        ink = self.result_name_ink(grid)
+        if ink is None or 2 < ink < 12:
+            return None
+        return ink >= 12
+
     def clear_results(self, root):
         self.check_foreground(root)
         grid = self.result_grid(root)
         if not grid:
             return
         panel, _ = self.locate(root, "export-arrow")
-        _, top, right, _ = self.gui.GetWindowRect(grid)
-        panel_left, panel_top, panel_right, panel_bottom = self.gui.GetWindowRect(panel)
-        # A long list may reserve a vertical scrollbar inside the scroll frame.
-        if 10 < panel_left - right <= 36:
-            frame = self.gui.GetParent(grid)
-            frame_right = self.gui.GetWindowRect(frame)[2]
-            if 0 <= frame_right - right <= 26:
-                right = frame_right
-        if not (0 <= panel_left - right <= 10 and panel_top <= top + 4
-                and top + 15 < panel_bottom and panel_right - panel_left == 45):
-            raise WorkflowError("红色 × 所在区域与现场布局不一致")
-        with screen_pixels(self, (panel_left, panel_top, panel_right, panel_bottom)) as pixel:
-            centers = ((panel_left + 22, top + 10), (panel_left + 20, panel_bottom - 75))
-            hits = {point for x, y in centers if (point := find_red_cross(pixel, x, y))}
-        if not hits or any(abs(x - a) > 3 or abs(y - b) > 3 for x, y in hits for a, b in hits):
-            raise WorkflowError(f"未唯一识别到结果列表右侧的红色 ×（结果顶部={top}，右栏底部={panel_bottom}）")
-        point = min(hits)
+        grid_rect = self.gui.GetWindowRect(grid)
+        panel_rect = self.gui.GetWindowRect(panel)
+        left, top, right, bottom = grid_rect
+        panel_left, panel_top, panel_right, panel_bottom = panel_rect
+        layout = f"列表={grid_rect}，右栏={panel_rect}，间距={panel_left - right}"
+        # The scrollbar can occupy space outside both the grid and its immediate
+        # parent. Identify the sibling toolbar by their shared spectrum frame.
+        frame = grid
+        for _ in RESULT_GRID[1:]:
+            frame = self.gui.GetParent(frame)
+        if not (frame and frame == self.gui.GetParent(panel)
+                and min(right, panel_left) - left >= 420 and bottom - top >= 18
+                and panel_top <= top and top + 15 < panel_bottom and panel_right - panel_left == 45):
+            raise WorkflowError(f"红色 × 所在区域与现场布局不一致（{layout}）")
+        with screen_pixels(self, panel_rect) as pixel:
+            point = find_red_cross(pixel, panel_left + 22, top + 10,
+                                   y_bounds=(max(panel_top + 5, top - 2),
+                                             min(panel_bottom - 6, top + 24)),
+                                   bottom_anchor=panel_bottom - 75)
+        if not point:
+            raise WorkflowError(f"未唯一识别到结果列表右侧的红色 ×（{layout}）")
         before_ink = self.result_name_ink(grid)
         after_ink = None
-        print(f"清空结果：红 × {point}，首行谱名深色像素={before_ink}。", flush=True)
+        print(f"清空结果：{layout}，红 × {point}，首行谱名深色像素={before_ink}。", flush=True)
         self.click_at(root, panel, point)
         # Check the icon in its normal state, after moving off the hover area.
         self.mouse.move(coords=(point[0] - 45, point[1]))
@@ -625,17 +661,23 @@ def count_dark_pixels(pixels):
 
 
 def is_red(value):
-    return value != 0xFFFFFFFF and (value & 255) > 175 and (
-        (value >> 8) & 255) < 110 and ((value >> 16) & 255) < 110
+    red = value & 255
+    return red >= 140 and red - max((value >> 8) & 255, (value >> 16) & 255) >= 65
 
 
-def find_red_cross(pixel, guess_x, guess_y):
-    diagonal = ((0, 0), (-4, -4), (4, -4), (-4, 4), (4, 4))
-    off_diagonal = ((0, -4), (0, 4), (-4, 0), (4, 0))
+def find_red_cross(pixel, guess_x, guess_y, *, y_bounds=None, bottom_anchor=None):
+    diagonal = ((-1, -1), (1, -1), (-1, 1), (1, 1))
+    off_diagonal = ((0, -5), (0, 5), (-5, 0), (5, 0))
     hits = []
-    for y in range(guess_y - 4, guess_y + 5):
+    first, last = y_bounds or (guess_y - 4, guess_y + 4)
+    rows = set(range(first, last + 1))
+    if bottom_anchor is not None:
+        rows.update(range(bottom_anchor - 5, bottom_anchor + 6))
+    for y in sorted(rows):
         for x in range(guess_x - 12, guess_x + 13):
-            if (all(is_red(pixel(x + dx, y + dy)) for dx, dy in diagonal)
+            if (is_red(pixel(x, y))
+                    and all(any(is_red(pixel(x + dx * d, y + dy * d)) for d in (3, 4, 5))
+                            for dx, dy in diagonal)
                     and not any(is_red(pixel(x + dx, y + dy)) for dx, dy in off_diagonal)):
                 hits.append((x, y))
     if not hits or max(x for x, _ in hits) - min(x for x, _ in hits) > 3 or (
