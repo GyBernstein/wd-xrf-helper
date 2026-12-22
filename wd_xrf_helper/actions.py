@@ -78,9 +78,10 @@ def popup_panel_point(action, rect, parent):
             and 0 <= p_bottom - bottom <= 8):
         return None
     if action == "settings-ok":
-        # The full-width footer below Spectrum is the only short panel aligned with the bottom.
-        if 0.027 <= height / (p_bottom - p_top) <= 0.045 and 320 <= width <= 540:
-            # The Spectrum controls stay left-aligned as the form widens.
+        # M4 can widen the form on every reopen. The edge checks above
+        # identify a full-width footer regardless of how wide it has grown.
+        if width >= 320 and 0.027 <= height / (p_bottom - p_top) <= 0.045:
+            # The fallback follows the left-aligned Spectrum controls.
             return left + 154, top + height // 2
     elif action == "export-save" and 0 <= top - p_top <= 8 and 540 <= height <= 600 and 165 <= width <= 240:
         # Spectrum → Save is the first Save entry. The other Save entries sit lower.
@@ -103,7 +104,7 @@ def ok_caption_center(rect, pixel):
     if len(xs) < 10 or not 8 <= max(xs) - min(xs) <= 32:
         return None
     x = (min(xs) + max(xs)) // 2
-    if 90 <= x - left <= min(285, right - left - 45):
+    if left + 90 <= x <= right - 45:
         return x, mid
     return None
 
@@ -258,7 +259,8 @@ class OperatorWindow(PointModeWindow):
             # A transient popup may be drawable before the control enumeration catches up.
             left, top, right, bottom = self.gui.GetWindowRect(root)
             if action == "settings-ok":
-                guess = (left + round((right - left) * 0.43), bottom - round((bottom - top) * 0.026))
+                # Probe the original OK column even when the far right is off screen.
+                guess = (left + 159, bottom - round((bottom - top) * 0.026))
             elif action == "export-save":
                 guess = (left + round((right - left) * 0.22), top + round((bottom - top) * 0.18))
             else:
@@ -569,7 +571,7 @@ class OperatorWindow(PointModeWindow):
             with screen_pixels(self, rect) as pixel:
                 caption = ok_caption_center(rect, pixel)
             first = caption or point
-            print(f"采集设置 OK：底栏={rect}，文字中心={caption}，点击={first}。", flush=True)
+            print(f"采集设置 OK：底栏={rect}，宽度={rect[2] - rect[0]}，文字中心={caption}，点击={first}。", flush=True)
             self.click_at(root, handle, first)
             if wait_stable(lambda: self.popup(SETTINGS_CLASS) != root, 1, 0):
                 return

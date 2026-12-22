@@ -28,7 +28,7 @@ class PointActionsTest(unittest.TestCase):
         window.children.return_value = [13, 14]
         window.match_lineage.side_effect = lambda handle, _: handle in (13, 14)
         window.gui.GetParent.return_value = 12
-        for width in (359, 366, 389, 479, 396):
+        for width in (359, 366, 389, 479, 535, 539, 540, 541, 543, 554, 800, 1300, 396):
             with self.subTest(width=width):
                 rects = {13: (778, 1341, 778 + width, 1374), 14: (778, 1000, 778 + width, 1033),
                          12: (774, 456, 782 + width, 1377)}
@@ -43,6 +43,52 @@ class PointActionsTest(unittest.TestCase):
         rects[13] = rects[14] = (778, 1341, 1174, 1374)
         with self.assertRaisesRegex(WorkflowError, "2 个候选"):
             OperatorWindow.locate(window, 4, "settings-ok")
+
+    @patch("builtins.print")
+    def test_settings_ok_clicks_the_caption_on_both_reported_wide_footers(self, _):
+        window = Mock()
+        window.children.return_value = [13, 14, 15]
+        window.match_lineage.return_value = True
+        window.gui.GetParent.return_value = 12
+        window.locate.side_effect = lambda root, action: OperatorWindow.locate(window, root, action)
+        window.popup.return_value = None
+
+        def pixel(x, y):
+            return 0x222222 if 923 <= x <= 939 and 1354 <= y <= 1361 else 0xEEEEEE
+
+        # Point 10 (write and verify), point 11, then the Count=100 run.
+        for right in (1313, 1317, 1321, 1332):
+            rects = {4: (773, 455, right + 5, 1380), 12: (774, 456, right + 4, 1377),
+                     13: (778, 1341, right, 1374), 14: (778, 1158, right, 1346),
+                     15: (778, 1048, right, 1158)}
+            window.gui.GetWindowRect.side_effect = rects.__getitem__
+            window.click_at.reset_mock()
+            with self.subTest(right=right), patch(
+                    "wd_xrf_helper.actions.screen_pixels", return_value=nullcontext(pixel)):
+                OperatorWindow.click(window, 4, "settings-ok")
+                window.click_at.assert_called_once_with(4, 13, (931, 1357))
+
+    def test_wide_settings_probe_uses_left_column_and_checks_ownership(self):
+        window = Mock()
+        window.children.return_value = []
+        window.match_lineage.return_value = True
+        window.gui.WindowFromPoint.return_value = 13
+        window.gui.GetParent.side_effect = {13: 12, 12: 4}.__getitem__
+        window.gui.GetWindowRect.side_effect = {
+            4: (773, 455, 1605, 1380), 12: (774, 456, 1604, 1377),
+            13: (778, 1341, 1600, 1374)}.__getitem__
+        self.assertEqual((13, (932, 1357)), OperatorWindow.locate(window, 4, "settings-ok"))
+        window.gui.WindowFromPoint.assert_called_once_with((932, 1356))
+        window.gui.GetParent.side_effect = {13: 12, 12: 5}.__getitem__
+        with self.assertRaisesRegex(WorkflowError, "0 个候选"):
+            OperatorWindow.locate(window, 4, "settings-ok")
+
+    def test_wide_footer_can_have_a_centered_caption_but_must_span_its_parent(self):
+        rect = (778, 1341, 1478, 1374)
+        self.assertEqual((1128, 1357), ok_caption_center(
+            rect, lambda x, y: 0 if 1120 <= x <= 1136 and 1353 <= y <= 1361 else 0xEEEEEE))
+        self.assertIsNone(popup_panel_point("settings-ok", rect, (774, 456, 1600, 1377)))
+        self.assertIsNone(popup_panel_point("settings-ok", (778, 1158, 1478, 1374), (774, 456, 1482, 1377)))
 
     def test_ok_caption_stays_left_aligned_on_a_wider_form(self):
         rect = (778, 1341, 1257, 1374)
