@@ -12,7 +12,7 @@ from .actions import (
     planned_export_directory, save_spectra, verify_saved_spectra,
 )
 from .core import WorkflowError, decimal, identifier
-from .exports import archive_directory, archive_saved_group
+from .exports import archive_directory, archive_saved_group, verified_group
 from .preset import FIRST_CYCLE_NUMBER, SETTINGS_CLASS, fill_fields, locate_fields, verify_fields
 from .watch_point import (
     SpectrumFiles, await_export, observe_cycle, spectrum_filenames, validate_point_options, wait_stable,
@@ -203,6 +203,12 @@ def acquire_and_save(window, args, name, directory, confirm=input):
         if not args.manual_save:
             focus_bruker(10)
 
+    return save_current_results(window, args, files, confirm)
+
+
+def save_current_results(window, args, files, confirm):
+    """Export the visible group without touching acquisition parameters or Acquire."""
+    name, directory = files.name, files.directory
     dialog = None if args.manual_save else open_save_dialog(window, name, confirm)
     try:
         if not dialog:
@@ -387,7 +393,10 @@ def position_next_point(window, args, start, previous_actual, target, confirm):
 def execute_scan(window, args, plan, confirm=input, *, focus=True):
     if getattr(args, "mode", "assist") == "auto":
         confirm = None
+    resume = getattr(args, "resume_results", False)
     if window.running():
+        if resume:
+            raise WorkflowError("仍在采集，不能补存当前点")
         manual_step("启动前检查", "请等待当前循环结束，保存需要保留的结果并清空结果列表。",
                     confirm, lambda: await_point_mode(window))
     plan.directory.mkdir(parents=True, exist_ok=True)
@@ -400,8 +409,16 @@ def execute_scan(window, args, plan, confirm=input, *, focus=True):
         if index:
             motion = Namespace(**(vars(args) | {"step_x": plan.step_x}))
             actual_x = position_next_point(window, motion, plan.x_at(index - 1), actual_x, plan.x_at(index), confirm)
-        prepare_settings(window, name, args.count, confirm)
-        saved = acquire_and_save(window, args, name, plan.directory, confirm)
+        if resume and index == 0:
+            await_point_mode(window)
+            files = SpectrumFiles(plan.directory, name, args.count)
+            files.verify_empty()
+            print(f"补存 {name} 的 {args.count} 条现有光谱，跳过首点参数设置和 Acquire。", flush=True)
+            saved = save_current_results(window, args, files, confirm)
+            verified_group(saved, expected_x=plan.start_x)
+        else:
+            prepare_settings(window, name, args.count, confirm)
+            saved = acquire_and_save(window, args, name, plan.directory, confirm)
         folder = None
         if getattr(args, "archive", False):
             point = f"{args.spectrum_base}-{plan.first_number + index}"
@@ -472,10 +489,13 @@ def run_scan(args, total_distance=None, *, confirm=input, from_dialog=False):
     print(f"导出：{plan.directory}")
     if getattr(args, "archive", False):
         print(f"归档：{Path(args.output_root).resolve() / args.material}/点位/点位-次数.spx")
+    if getattr(args, "resume_results", False):
+        print("补存模式，保留当前结果列表。程序将先保存并核验当前点，再换点采集。")
     if not args.apply:
         print("预览完成。按现场规程确认初始设置后，加 --apply 开始。")
         return
-    print("请确认 Bruker 已启用循环和自动编号，首点已由操作员定位，采集结果区已清空。"
-          "程序从当前位置测第一点，并为每点设置谱名、次数和 Number=1。")
+    if not getattr(args, "resume_results", False):
+        print("请确认 Bruker 已启用循环和自动编号，首点已由操作员定位，采集结果区已清空。"
+              "程序从当前位置测第一点，并为每点设置谱名、次数和 Number=1。")
     execute_scan(window or OperatorWindow(args.pid), args, plan, confirm, focus=window is None)
 

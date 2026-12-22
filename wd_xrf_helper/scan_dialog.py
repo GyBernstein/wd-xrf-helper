@@ -87,6 +87,9 @@ def scan_parameters():
               wraplength=405).grid(row=11, column=0, columnspan=3, sticky="w")
     ttk.Label(panel, text="执行前请在 Bruker 定位首点并确认样品的移动路径。",
               wraplength=405).grid(row=12, column=0, columnspan=3, sticky="w", pady=(4, 0))
+    resume = tk.BooleanVar(value=False)
+    ttk.Checkbutton(panel, text="补存当前点后继续（首点已测完、未保存，载台未移动）",
+                    variable=resume).grid(row=13, column=0, columnspan=3, sticky="w", pady=(8, 0))
     result = None
 
     def accept():
@@ -114,11 +117,12 @@ def scan_parameters():
                            save_search_root=search_root if search_root.is_dir() else None,
                            cycle_timeout=14400, save_timeout=120, apply=True,
                            auto_position=True, manual_save=False, manual_clear=False, archive=True,
+                           resume_results=resume.get(),
                            mode="auto" if mode.get() == "全自动" else "assist")
         root.destroy()
 
     buttons = ttk.Frame(panel)
-    buttons.grid(row=13, column=0, columnspan=3, sticky="e", pady=(14, 0))
+    buttons.grid(row=14, column=0, columnspan=3, sticky="e", pady=(14, 0))
     ttk.Button(buttons, text="取消", command=root.destroy).pack(side="left", padx=(0, 8))
     ttk.Button(buttons, text="执行", command=accept).pack(side="left")
     root.mainloop()

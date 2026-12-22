@@ -289,6 +289,102 @@ class TwoPointTest(unittest.TestCase):
         self.sequence.move.assert_not_called()
         self.sequence.acquire_and_save.assert_called_once()
 
+    def scan_100(self):
+        self.args.material = "RB5678"
+        self.args.flat_output = self.args.archive = self.args.resume_results = True
+        self.args.count = 100
+        self.args.mode, self.args.x_direction = "auto", "decrease"
+        self.args.actual_x, self.args.step_x = "115.859", "3"
+        self.args.max_step = self.args.x_min = self.args.x_max = None
+        return plan_scan(self.args, "6")
+
+    @patch("builtins.print")
+    def test_resume_exports_100_names_before_moving_and_acquires_only_new_points(self, _):
+        plan = self.scan_100()
+        window = self.window
+        window.wrap.return_value.window_text.return_value = "Bruker Nano spectra (*.spx)"
+        window.children.return_value = [13]
+        group = 0
+        moved = []
+
+        def names():
+            return spectrum_filenames(plan.name_at(group), 100)
+
+        def click(handle, action):
+            if action == "save-confirm":
+                for filename in names():
+                    path = plan.directory / filename
+                    path.write_text(f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
+                                    f'<ClassInstance Type="TRTREMHeader"><StageX>{plan.x_at(group)}</StageX>'
+                                    '</ClassInstance><Channels>1,2</Channels></ClassInstance></TRTSpectrum>',
+                                    encoding="utf-8")
+
+        def finished(_):
+            nonlocal group
+            folder = plan.directory / self.args.material / f"7973-{group + 1}"
+            self.assertEqual(100, len(list(folder.glob("*.spx"))))
+            self.assertTrue((folder / f"7973-{group + 1}-100.spx").exists())
+            group += 1
+
+        def move(_window, _args, _start, _previous, target, _confirm):
+            self.assertEqual(group, len(moved) + 1)
+            moved.append(target)
+            return target
+
+        window.edit.return_value.window_text.side_effect = lambda: "".join(f'"{n}"' for n in reversed(names()))
+        window.click.side_effect = click
+        window.clear_results.side_effect = finished
+        window.popup.side_effect = [44, None, None] * 3
+        with (
+            patch("wd_xrf_helper.run_two.observe_cycle") as observe,
+            patch("wd_xrf_helper.run_two.open_popup", return_value=44),
+            patch("wd_xrf_helper.run_two.prepare_settings") as prepare,
+            patch("wd_xrf_helper.run_two.position_next_point", side_effect=move),
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()),
+        ):
+            execute_scan(window, self.args, plan, self.sequence.operator_input, focus=False)
+        self.assertEqual(3, group)
+        self.assertEqual([Decimal("112.859"), Decimal("109.859")], moved)
+        self.assertEqual([plan.name_at(1), plan.name_at(2)], [c.args[1] for c in prepare.call_args_list])
+        self.assertEqual(2, observe.call_count)
+        self.assertEqual(3, window.select_results.call_count)
+        self.sequence.operator_input.assert_not_called()
+
+    @patch("builtins.print")
+    def test_resume_rejects_partial_selection_or_wrong_x_before_clear(self, _):
+        plan = self.scan_100()
+        self.window.popup.return_value = 44
+        self.window.children.return_value = [13]
+        self.window.wrap.return_value.window_text.return_value = "Bruker Nano spectra (*.spx)"
+        self.window.edit.return_value.window_text.return_value = "RB5678-7973-1 100.spx"
+        with (
+            patch("wd_xrf_helper.run_two.await_point_mode"),
+            patch("wd_xrf_helper.run_two.open_popup", return_value=44),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()),
+            patch("wd_xrf_helper.run_two.acquire_and_save") as acquire,
+            patch("wd_xrf_helper.run_two.position_next_point") as move,
+        ):
+            with self.assertRaisesRegex(WorkflowError, "预期 100 条"):
+                execute_scan(self.window, self.args, plan, focus=False)
+            self.window.click.assert_not_called()
+            files = SpectrumFiles(plan.directory, plan.name_at(0), 100)
+
+            def stale_group(*_):
+                for name in files.expected:
+                    path = plan.directory / name
+                    path.write_text(f'<TRTSpectrum><ClassInstance Type="TRTSpectrum" Name="{path.stem}">'
+                                    '<ClassInstance Type="TRTREMHeader"><StageX>112.859</StageX></ClassInstance>'
+                                    '<Channels>1</Channels></ClassInstance></TRTSpectrum>', encoding="utf-8")
+                return files
+
+            with patch("wd_xrf_helper.run_two.save_current_results", side_effect=stale_group):
+                with self.assertRaisesRegex(WorkflowError, "StageX"):
+                    execute_scan(self.window, self.args, plan, focus=False)
+            acquire.assert_not_called()
+            move.assert_not_called()
+            self.window.clear_results.assert_not_called()
+
     @patch("builtins.print")
     def test_auto_archives_before_unconfirmed_clear_and_does_not_move(self, _):
         self.args.archive = self.args.flat_output = True

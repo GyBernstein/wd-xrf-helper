@@ -64,6 +64,8 @@ def add_scan_options(scan):
     scan.add_argument("--save-timeout", type=int, default=120)
     scan.add_argument("--save-search-root", type=Path, help="目录树失败时，使用 Bruker 当前目录并在此范围内归集")
     scan.add_argument("--apply", action="store_true", help="实际执行测量")
+    scan.add_argument("--resume-results", action="store_true",
+                      help="补存列表中已测完但未导出的首点，跳过本点采集后继续换点")
     scan.add_argument("--manual-save", action="store_true",
                      help="由操作员在 Bruker 导出并清空结果，工具核验落盘后继续换点")
     scan.add_argument("--manual-clear", action="store_true",

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from wd_xrf_helper.actions import (
     ANCHORS, OperatorWindow, anchor_point, calculate_stage_target, export_directory,
     find_red_cross, move_stage, operate, planned_export_directory, popup_panel_point, save_folder_item, save_spectra,
-    ok_caption_center, selected_names, verify_saved_spectra,
+    focus_control, ok_caption_center, selected_names, verify_saved_spectra,
 )
 from wd_xrf_helper.core import WorkflowError, decimal
 from wd_xrf_helper.exports import archive_directory, archive_existing_point, archive_saved_group
@@ -314,21 +314,98 @@ class PointActionsTest(unittest.TestCase):
         self.assertEqual(["switch", "popup", "click", "popup"], [call[0] for call in order.mock_calls])
         window.click.assert_called_once_with(11, "export-save")
 
-    def test_ctrl_a_only_after_a_result_row_has_focus(self):
-        window = Mock()
-        window.result_row.return_value = (31, (400, 10))
+    def test_focus_control_detaches_even_when_setfocus_fails(self):
+        user = Mock()
+        user.SetFocus.side_effect = RuntimeError("focus failed")
         with (
-            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read()),
-            patch("wd_xrf_helper.actions.time.sleep"),
+            patch("ctypes.WinDLL", create=True, return_value=user),
+            patch("threading.get_native_id", return_value=50),
+            self.assertRaisesRegex(RuntimeError, "focus failed"),
         ):
-            window.has_focus.return_value = None
-            with self.assertRaisesRegex(WorkflowError, "未取得焦点"):
-                OperatorWindow.select_results(window, 4)
-            window.keyboard.send_keys.assert_not_called()
-            window.has_focus.return_value = True
-            OperatorWindow.select_results(window, 4)
-        window.click_at.assert_called_with(4, 31, (400, 10))
+            focus_control(31, 72)
+        self.assertEqual([(50, 72, True), (50, 72, False)],
+                         [call.args for call in user.AttachThreadInput.call_args_list])
+
+    def grid_window(self):
+        window = OperatorWindow.__new__(OperatorWindow)
+        window.main, window.pid, window.thread_id = 4, 15, 72
+        window.gui, window.process, window.keyboard = Mock(), Mock(), Mock()
+        window.gui.GetWindowRect.return_value = (613, 1289, 1797, 1368)
+        window.gui.GetClassName.side_effect = {41: "TRTSpcChart.UnicodeClass", 4: "TMainClientForm.UnicodeClass",
+                                               42: "TFlatEdit.UnicodeClass", 6: "ConsoleWindowClass"}.__getitem__
+        window.gui.WindowFromPoint.return_value = 31
+        window.gui.GetForegroundWindow.return_value = 4
+        window.gui.IsChild.return_value = True
+        window.process.GetWindowThreadProcessId.return_value = (72, 15)
+        window.running = Mock(return_value=False)
+        window.result_grid = Mock(return_value=31)
+        window.focused_handle = Mock(return_value=41)
+        window.mouse = Mock()
+        return window
+
+    @patch("builtins.print")
+    @patch("wd_xrf_helper.actions.time.sleep")
+    @patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None)
+    def test_console_foreground_and_active_first_row_recover_on_second_row(self, *_):
+        window = self.grid_window()
+        window.gui.GetForegroundWindow.return_value = 6
+
+        def foreground(handle):
+            window.gui.GetForegroundWindow.return_value = handle
+
+        def click(button, coords):
+            if coords[1] == 1320:
+                window.focused_handle.return_value = 31
+
+        window.gui.SetForegroundWindow.side_effect = foreground
+        window.mouse.click.side_effect = click
+        with patch("wd_xrf_helper.actions.focus_control") as force:
+            window.select_results(4)
+        window.gui.SetForegroundWindow.assert_called_once_with(4)
+        self.assertEqual(2, window.mouse.click.call_count)
+        force.assert_not_called()
         window.keyboard.send_keys.assert_called_once_with("^a")
+
+    @patch("builtins.print")
+    @patch("wd_xrf_helper.actions.time.sleep")
+    @patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None)
+    def test_chart_focus_reassigned_and_verified_before_ctrl_a(self, *_):
+        window = self.grid_window()
+        with patch("wd_xrf_helper.actions.focus_control",
+                   side_effect=lambda handle, _: setattr(window.focused_handle, "return_value", handle)) as force:
+            window.select_results(4)
+        force.assert_called_once_with(31, 72)
+        window.keyboard.send_keys.assert_called_once_with("^a")
+
+    @patch("builtins.print")
+    @patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None)
+    def test_never_send_ctrl_a_to_chart_edit_or_obscured_grid(self, *_):
+        for focus, hit, retries in ((41, 31, 1), (42, 31, 0), (41, 6, 0)):
+            window = self.grid_window()
+            window.focused_handle.return_value = focus
+            window.gui.WindowFromPoint.return_value = hit
+            with patch("wd_xrf_helper.actions.focus_control") as force, self.assertRaises(WorkflowError):
+                window.select_results(4)
+            self.assertEqual(retries, force.call_count)
+            window.keyboard.send_keys.assert_not_called()
+
+    @patch("builtins.print")
+    def test_clear_with_long_list_scrollbar(self, _):
+        window = Mock()
+        window.result_grid.return_value = 2
+        window.locate.return_value = (3, None)
+        window.gui.GetParent.return_value = 4
+        window.gui.GetWindowRect.side_effect = {2: (613, 1289, 1797, 1368), 3: (1818, 516, 1863, 1371),
+                                                4: (613, 1289, 1815, 1368)}.__getitem__
+        window.running.return_value = False
+        window.result_name_ink.side_effect = [160, 0]
+        with (
+            patch("wd_xrf_helper.actions.screen_pixels", return_value=nullcontext(window.get_pixel)),
+            patch("wd_xrf_helper.actions.find_red_cross", return_value=(1840, 1298)),
+            patch("wd_xrf_helper.actions.wait_stable", side_effect=lambda read, *_: read() or None),
+        ):
+            OperatorWindow.clear_results(window, 1)
+        window.click_at.assert_called_once_with(1, 3, (1840, 1298))
 
     def test_red_x_detector_rejects_a_red_square(self):
         x, y = 35, 100

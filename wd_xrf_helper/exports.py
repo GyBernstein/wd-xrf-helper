@@ -7,7 +7,7 @@ import shutil
 import stat
 import xml.etree.ElementTree as ET
 
-from .core import WorkflowError, identifier
+from .core import WorkflowError, decimal, identifier
 from .watch_point import SpectrumFiles, wait_stable
 
 
@@ -21,14 +21,18 @@ def verify_spectrum(path, original_name):
         raise WorkflowError(f"{path.name} 缺少 Bruker 光谱或通道数据")
     if (native_name := data.get("Name", "")).casefold() != original_name.casefold():
         raise WorkflowError(f"{path.name} 的 SPX 内部谱名为 {native_name!r}，预期 {original_name!r}")
+    return data.findtext(".//ClassInstance[@Type='TRTREMHeader']/StageX")
 
 
-def verified_group(files):
+def verified_group(files, *, expected_x=None):
     paths = files.current_files()
     if paths.keys() != files.expected:
         raise WorkflowError(f"测点 {files.name} 的文件不完整，保留源数据")
     for path in paths.values():
-        verify_spectrum(path, path.stem)
+        x = verify_spectrum(path, path.stem)
+        if expected_x is not None and x is not None and abs(decimal(x) - expected_x) > decimal("0.01"):
+            raise WorkflowError(f"{path.name} 的 StageX={x} 与补存起点 X={expected_x} 不符，"
+                                "保留文件及列表，不自动移动")
     return paths.values()
 
 

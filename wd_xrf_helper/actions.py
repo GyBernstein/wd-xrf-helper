@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PureWindowsPath
 import re
+import threading
 import time
 
 from .core import WorkflowError, decimal, identifier
@@ -20,6 +21,7 @@ STAGE = "TStageControlSettingsForm.UnicodeClass"
 SAVE = "TRTOpenSaveDialog.UnicodeClass"
 SAVE_TITLES = ("SAVE", "SAVE SPECTRUM")
 EXPORT = "TSpectrumExportImportMenuForm.UnicodeClass"
+SPECTRUM_CHART = "TRTSpcChart.UnicodeClass"
 RESULT_GRID = ("TRTMultiGrid.UnicodeClass", "TScrollGridFrame", "TPanel",
                "TPanel", "TPanel", "TSpectrumMeasureFrame")
 DESKTOP_LABELS = {"desktop", "桌面"}
@@ -159,6 +161,25 @@ def save_folder_item(tree, directory):
         item = unique([node for node in item.children() if node.text().strip().casefold() == part.casefold()],
                       f"保存窗口目录 {part!r}")
     return item
+
+
+def focus_control(handle, thread_id):
+    """Set focus on a child of the foreground GUI thread, then release its input queue."""
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    attach = user.AttachThreadInput
+    attach.argtypes = (ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int)
+    set_focus = user.SetFocus
+    set_focus.argtypes = (ctypes.c_void_p,)
+    set_focus.restype = ctypes.c_void_p
+    caller = threading.get_native_id()
+    if caller != thread_id and not attach(caller, thread_id, True):
+        raise WorkflowError(f"无法连接 Bruker 输入线程，Win32 错误 {ctypes.get_last_error()}")
+    try:
+        # The previous focus can be NULL even on success. Verify via GetGUIThreadInfo afterwards.
+        set_focus(handle)
+    finally:
+        if caller != thread_id and not attach(caller, thread_id, False):
+            raise WorkflowError(f"无法释放 Bruker 输入线程，Win32 错误 {ctypes.get_last_error()}")
 
 
 class OperatorWindow(PointModeWindow):
@@ -347,23 +368,56 @@ class OperatorWindow(PointModeWindow):
             raise WorkflowError("采集设置输入框未取得焦点")
         raise WorkflowError(f"采集设置键入后未读到 {value!r}，最后读到 {control.window_text()!r}")
 
+    def chart_focused(self, root):
+        focus = self.focused_handle()
+        return bool(focus and self.gui.GetClassName(focus) == SPECTRUM_CHART
+                    and self.gui.IsChild(root, focus)
+                    and self.process.GetWindowThreadProcessId(focus) == (self.thread_id, self.pid))
+
     def select_results(self, root):
-        grid, point = self.result_row(root)
-        self.click_at(root, grid, point)
-        if wait_stable(lambda: self.has_focus(grid), 1, 0) is None:
-            # A second click on a different non-editable cell can focus the grid.
-            self.click_at(root, grid, (point[0] + 120, point[1]))
-            if wait_stable(lambda: self.has_focus(grid), 2, 0) is None:
-                focus = self.focused_handle()
-                kind = self.gui.GetClassName(focus) if focus else "无"
-                raise WorkflowError(f"光谱列表未取得焦点（当前 {kind}），请选中一条结果后按 Ctrl+A")
+        if root != self.main:
+            raise WorkflowError("只能在 POINT MODE 主窗口全选光谱")
+        self.restore_main_focus()
+        # Selecting the already active spectrum may leave focus on the chart.
+        # Try other visible rows (21 px pitch), outside the editable name and color cells.
+        clicked = None
+        for dx, dy in ((0, 0), (55, 21), (120, 42), (120, 0)):
+            grid, (x, y) = self.result_row(root)
+            rect = self.gui.GetWindowRect(grid)
+            point = (x + dx, y + dy)
+            if point[1] + 6 >= rect[3] or self.gui.WindowFromPoint(point) != grid:
+                continue
+            self.click_at(root, grid, point)
+            clicked = grid
+            if wait_stable(lambda: self.has_focus(grid), 1, 0.2):
+                break
+            focus = self.focused_handle()
+            kind = self.gui.GetClassName(focus) if focus else "无"
+            print(f"光谱列表 {rect} 点击 {point} 后焦点为 {kind}。", flush=True)
+        if clicked is None or clicked != self.result_grid(root):
+            raise WorkflowError("光谱列表被遮挡或已变化，未发送 Ctrl+A")
+        grid = clicked
+        if not self.has_focus(grid) and self.chart_focused(root):
+            self.check_foreground(root)
+            if self.running() or self.process.GetWindowThreadProcessId(grid) != (self.thread_id, self.pid):
+                raise WorkflowError("采集状态或列表所属窗口已变化，未切换焦点")
+            print("焦点仍在谱图，尝试将键盘焦点切回本点光谱列表。", flush=True)
+            focus_control(grid, self.thread_id)
+        if not wait_stable(lambda: self.has_focus(grid), 1, 0.2):
+            focus = self.focused_handle()
+            kind = self.gui.GetClassName(focus) if focus else "无"
+            raise WorkflowError(f"光谱列表未取得焦点（当前 {kind}），未发送 Ctrl+A")
+        if self.running() or self.result_grid(root) != grid:
+            raise WorkflowError("采集状态或光谱列表已变化，未发送 Ctrl+A")
         self.check_foreground(root)
         if not self.has_focus(grid):
             raise WorkflowError("结果列表焦点已变化，未发送 Ctrl+A")
         self.keyboard.send_keys("^a")
         time.sleep(0.3)
-        if not self.has_focus(grid):
+        self.check_foreground(root)
+        if not self.has_focus(grid) and not self.chart_focused(root):
             raise WorkflowError("全选后光谱列表焦点发生变化，请核对选中结果")
+        print("已向光谱列表发送 Ctrl+A。请以保存窗口内的实际谱名和数量为准。", flush=True)
 
     def result_name_ink(self, grid):
         left, top, right, bottom = self.gui.GetWindowRect(grid)
@@ -384,6 +438,12 @@ class OperatorWindow(PointModeWindow):
         panel, _ = self.locate(root, "export-arrow")
         _, top, right, _ = self.gui.GetWindowRect(grid)
         panel_left, panel_top, panel_right, panel_bottom = self.gui.GetWindowRect(panel)
+        # A long list may reserve a vertical scrollbar inside the scroll frame.
+        if 10 < panel_left - right <= 36:
+            frame = self.gui.GetParent(grid)
+            frame_right = self.gui.GetWindowRect(frame)[2]
+            if 0 <= frame_right - right <= 26:
+                right = frame_right
         if not (0 <= panel_left - right <= 10 and panel_top <= top + 4
                 and top + 15 < panel_bottom and panel_right - panel_left == 45):
             raise WorkflowError("红色 × 所在区域与现场布局不一致")
@@ -688,8 +748,22 @@ def save_spectra(window, root, args, *, directory=None):
         raise WorkflowError("请先在 Bruker 选择 .spx 光谱格式")
     field = window.edit(unique(window.children(root, "TFlatEdit.UnicodeClass"), "保存文件名"))
     expected = {name.casefold() for name in spectrum_filenames(args.spectrum_name, args.count)}
-    original_names = field.window_text().strip()
-    names = selected_names(original_names, expected)
+    # A large multi-selection can still be populating when the dialog appears.
+    last_error = None
+
+    def read_selection():
+        nonlocal last_error
+        text = field.window_text().strip()
+        try:
+            return text, selected_names(text, expected)
+        except WorkflowError as exc:
+            last_error = exc
+            return None
+
+    selection = wait_stable(read_selection, 4, 0)
+    if not selection:
+        raise last_error or WorkflowError("保存窗口中的选中光谱尚未就绪")
+    original_names, names = selection
     print(f"保存目录：{directory}；文件 {len(names)} 个，首个：{names[0]}")
     if not args.apply:
         return
